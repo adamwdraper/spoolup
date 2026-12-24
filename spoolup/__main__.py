@@ -158,7 +158,7 @@ def find(host, wait, interactive=False):
         if time.monotonic() >= deadline:
             print(
                 why
-                + ". Check power and your network. Retry with find and the Pi’s private IP."
+                + ". Check power and your network. Retry with spoolup find followed by the Pi’s private IP."
             )
             return 1
         time.sleep(min(3, max(0, deadline - time.monotonic())))
@@ -205,25 +205,16 @@ def preflight():
 
 def startup():
     if sys.platform != "darwin":
-        return find(ask("Existing Pi hostname or private IPv4", "octopi"), 300, True)
+        print("Card installation requires macOS.", file=sys.stderr)
+        return 1
     while True:
         with ui.status("Checking Imager, SD card and local discovery…"):
             rows, target = preflight()
             ready = target is not None
         ui.welcome(rows, ready)
-        while True:
-            action = (
-                input(
-                    "Press Enter to continue: " if ready else "Press Enter to recheck: "
-                )
-                .strip()
-                .lower()
-            )
-            if action == "find":
-                return find(ask("Hostname or private IPv4", "octopi"), 300, True)
-            if not action:
-                break
-            print("Press Enter or type find.")
+        prompt = "Press Enter to continue: " if ready else "Press Enter to recheck: "
+        while input(prompt).strip():
+            print("Press Enter or Ctrl+C to quit.")
         if ready:
             return install(None, target)
 
@@ -252,7 +243,7 @@ def install(image, target=None):
         pass
     else:
         raise ValueError(
-            "Hostname already resolves. Choose a different name or use find."
+            "Hostname already resolves. Choose a different name."
         )
     network = macwifi.Network()
     if ask("Use this Mac’s current Wi-Fi with permission? y/N").lower() == "y":
@@ -294,6 +285,11 @@ def main(argv=None):
     )
     parser.add_argument(
         "--plain", action="store_true", help="Disable styled terminal output"
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fullscreen", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument(
+        "--inline", action="store_true", help="Use scrolling prompts instead of the full-screen macOS wizard"
     )
     commands = parser.add_subparsers(dest="action")
     for name, desc in (
@@ -340,7 +336,7 @@ def main(argv=None):
             if not sys.stdin.isatty() or not sys.stdout.isatty():
                 parser.print_help()
                 return 0
-            if ui.console and sys.platform == "darwin":
+            if not args.inline and ui.console and sys.platform == "darwin":
                 try:
                     from .wizard import Wizard
                 except ModuleNotFoundError as exc:

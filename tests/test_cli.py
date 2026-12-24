@@ -8,6 +8,21 @@ from spoolup.__main__ import first_boot
 
 
 class Tests(unittest.TestCase):
+    def test_interactive_display_modes(self):
+        from spoolup import __main__ as cli
+
+        with patch.object(cli.sys, "platform", "darwin"), patch.object(
+            cli.sys.stdin, "isatty", return_value=True
+        ), patch.object(cli.sys.stdout, "isatty", return_value=True), patch.object(
+            cli, "ui"
+        ), patch.object(cli, "startup", return_value=0) as startup:
+            with patch.dict("sys.modules", {"spoolup.wizard": unittest.mock.Mock()}) as modules:
+                self.assertEqual(cli.main([]), 0)
+                modules["spoolup.wizard"].Wizard.return_value.run.assert_called_once_with()
+                startup.assert_not_called()
+            self.assertEqual(cli.main(["--inline"]), 0)
+            startup.assert_called_once_with()
+
     def test_address(self):
         self.assertEqual(portable.address("Office"), "office.local")
         self.assertEqual(portable.address("192.168.1.10"), "192.168.1.10")
@@ -115,22 +130,16 @@ class WelcomeTests(unittest.TestCase):
 
         target = macos.Card("disk4", "demo", 127865454592, 124)
         card.side_effect = [ValueError("Insert a card"), target]
-        with patch("builtins.input", side_effect=["", ""]):
+        with patch("builtins.input", side_effect=["find", "", ""]):
             startup()
         self.assertEqual([c.args[1] for c in welcome.call_args_list], [False, True])
         install.assert_called_once_with(None, target)
 
-    @patch("spoolup.__main__.sys.platform", "darwin")
-    @patch("spoolup.__main__.openssl_path", return_value="openssl")
-    @patch("spoolup.macos.engine", side_effect=ValueError("missing"))
-    @patch("spoolup.macos.discovery_ready", return_value=False)
-    @patch("spoolup.macos.card", side_effect=ValueError("missing"))
-    @patch("spoolup.__main__.find")
-    @patch("spoolup.__main__.install")
-    def test_find_without_card(self, install, find, *unused):
-        from spoolup.__main__ import startup
+    @patch("spoolup.__main__.preflight")
+    @patch("spoolup.__main__.find", return_value=0)
+    def test_find_without_card(self, find, preflight):
+        from spoolup.__main__ import main
 
-        with patch("builtins.input", side_effect=["find", "octopi"]):
-            startup()
-        find.assert_called_once_with("octopi", 300, True)
-        install.assert_not_called()
+        self.assertEqual(main(["find"]), 0)
+        find.assert_called_once_with("octopi", 0)
+        preflight.assert_not_called()

@@ -19,9 +19,10 @@ On subsequent runs, use `./setup` from the checkout. On Windows, use `py -m spoo
 
 | Command | Purpose | Scope |
 | --- | --- | --- |
-| `spoolup` | Welcome screen with automatic checks and an existing-installation shortcut. | Interactive terminal |
+| `spoolup` | Full-screen macOS wizard with automatic checks. | Interactive terminal |
 | `spoolup verify` | Download and check the pinned image or verify the cache | Portable |
 | `spoolup verify --image path/to/file.img` | Verify an uncompressed local image | Portable |
+| `spoolup find` | Check for an existing Pi at octopi.local | Portable |
 | `spoolup find octopi --wait 300` | Wait up to five minutes for OctoPrint | Portable |
 | `spoolup find 192.168.1.20` | Check a specific private IP once | Portable |
 | `spoolup check` | Inspect Imager and the card without writing | macOS |
@@ -34,10 +35,10 @@ Substitute `./setup` for `spoolup` when running from source. Use `--plain` befor
 
 The current writer requires a built-in Mac SD reader, a writable card of at least 8 GB, official [Raspberry Pi Imager 2.1.0](https://github.com/raspberrypi/rpi-imager/releases/tag/v2.1.0) installed in Applications and Homebrew OpenSSL 3. The CLI pins OctoPi 1.1.0 with OctoPrint 2.0.3. Allow 5.1 GB of free space. For other readers or systems, use the [official imaging guide](https://octoprint.org/download/) and return here for discovery.
 
-1. **Back up your card.** Choose **Get Started**. System checks begin automatically. Use Tab and Shift+Tab to move, Enter to select, and Esc to go back. Keep the suggested hostname unless another Pi uses it. The installer manages the Linux login.
-2. Select **Use this Mac’s Wi-Fi** or enter the Wi-Fi name and WPA2 Personal passphrase manually. The optional macOS helper needs Apple Command Line Tools on first use. Allow Location Services for the network name, then confirm the displayed network before Keychain access. If the name or saved password is unavailable, fill in the missing fields. The wizard suggests a country from your Mac’s region. Change the suggested Wi-Fi country if the Pi will operate elsewhere. Use 2.4 GHz for a Pi 3B. Select Ethernet from the network list, or leave the Wi-Fi name blank in plain mode. Passwords are hidden.
-3. Verify the card label, size and identifier. **Approval erases every partition.** Choose **Erase & Install** once to approve that card. **Back** is focused by default. In plain mode use y to confirm or Enter to cancel. Imager requests access to the selected disk using macOS authorization without registering a background helper. Approve only that card. Manual network entry avoids the optional Location and Keychain prompts. macOS may still request separate privacy permissions. Do not remove it during writing or verification.
-4. After confirmed ejection, insert the card into the powered-off Pi, connect Ethernet if selected and power it on. The wizard waits automatically. Choose **Troubleshoot** to enter an IP address or **Finish later** to leave. First boot can take several minutes.
+1. **Back up your card.** System checks run automatically. Choose **Get Started**. Use Tab to move and Enter to select. For scrolling prompts, run `spoolup --inline`. Keep the suggested hostname unless another Pi uses it. The installer manages the Linux login.
+2. Select **Use this Mac’s Wi-Fi** or enter the Wi-Fi name and WPA2 Personal passphrase manually. The optional macOS helper needs Apple Command Line Tools on first use. Allow Location Services for the network name, then confirm the displayed network before Keychain access. If the name or saved password is unavailable, fill in the missing fields. The wizard suggests a country from your Mac’s region. Change the suggested Wi-Fi country if the Pi will operate elsewhere. Use 2.4 GHz for a Pi 3B. Select Ethernet from the network list, or leave the Wi-Fi name blank in inline mode. Passwords are hidden.
+3. Verify the card label, size and identifier. **Approval erases every partition.** Choose **Erase & Install** once to approve that card. **Back** is focused by default. In the inline CLI use y to confirm or Enter to cancel. Imager requests access to the selected disk using macOS authorization without registering a background helper. Approve only that card. Manual network entry avoids the optional Location and Keychain prompts. macOS may still request separate privacy permissions. Do not remove it during writing or verification.
+4. After confirmed ejection, insert the card into the powered-off Pi, connect Ethernet if selected and power it on. In the inline CLI, press Enter to wait or type `skip` to finish later. The full-screen wizard waits automatically. Choose **Troubleshoot** to enter an IP address or **Finish later** to leave. First boot can take several minutes.
 5. Confirm the detected address belongs to the Pi before opening the browser. The OctoPrint wizard handles web credentials and printer setup. A login screen may mean an existing installation.
 
 ## SSH for local agents
@@ -60,7 +61,7 @@ For an explicit setup request, launch the wizard in the user's visible interacti
 
 ## Development
 
-Run `python -m unittest discover -s tests -p 'test_*.py'` for non-writing CLI tests. See the [PRD](PRD.md).
+Run `python -m unittest discover -s tests -p 'test_*.py'` for non-writing CLI tests. See the [PRD](PRD.md) and [development workflow](AGENTS.md).
 
 ### macOS authorization
 

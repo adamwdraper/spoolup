@@ -5,6 +5,7 @@ import socket
 import time
 import webbrowser
 
+from rich.text import Text
 from textual.app import App
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -12,6 +13,28 @@ from textual.widgets import Button, Input, Select, Static
 
 from . import macos, portable
 from . import wifi as macwifi
+
+
+WORDMARK = (
+    "███████╗██████╗  ██████╗  ██████╗ ██╗     ██╗   ██╗██████╗",
+    "██╔════╝██╔══██╗██╔═══██╗██╔═══██╗██║     ██║   ██║██╔══██╗",
+    "███████╗██████╔╝██║   ██║██║   ██║██║     ██║   ██║██████╔╝",
+    "╚════██║██╔═══╝ ██║   ██║██║   ██║██║     ██║   ██║██╔═══╝",
+    "███████║██║     ╚██████╔╝╚██████╔╝███████╗╚██████╔╝██║",
+    "╚══════╝╚═╝      ╚═════╝  ╚═════╝ ╚══════╝ ╚═════╝ ╚═╝",
+)
+
+
+def wordmark(compact):
+    if compact:
+        return Text.assemble(("S P O O L ", "bold #effaff"), ("U P", "bold #56dbc8"))
+    logo = Text(no_wrap=True)
+    for i, row in enumerate(WORDMARK):
+        if i:
+            logo.append("\n")
+        logo.append(row[:42], f"rgb({248-7*i},{252-4*i},{255-3*i})")
+        logo.append(row[42:], f"rgb({106-12*i},{249-8*i},{218-5*i})")
+    return logo
 
 
 def button(label, name, kind=""):
@@ -39,6 +62,13 @@ class Wizard(App):
     Screen { background: #101924; align: center middle; color: #e3eef5; }
     #frame { width: 68; max-width: 100%; height: auto; max-height: 100%;
         border: round #3bbcae; background: #162330; padding: 0 2; }
+    #frame.landing { border: none; background: transparent; padding: 0; }
+    .centerrow { height: auto; align: center middle; }
+    #logo { width: 59; max-width: 100%; }
+    #logo.small { width: 13; }
+    #version { margin-top: 1; color: #8fa8bc; }
+    #needs { height: auto; width: 34; max-width: 100%; }
+    #start:focus { background: #56dbc8; color: #09252b; text-style: bold; }
     .page { height: auto; width: 100%; display: none; }
     Static { height: auto; }
     #steps { color: #60d8c9; text-align: center; margin-top: 1; }
@@ -98,21 +128,20 @@ class Wizard(App):
             yield text(name="steps")
             yield text(name="heading")
             with Vertical(id="welcome", classes="page"):
-                yield text(
-                    "Let’s get your Raspberry Pi ready to control\nyour 3D printer.",
-                    style="center",
-                )
-                yield text("Have these ready", style="pad")
-                yield text(
-                    "  ✓   Raspberry Pi and power supply\n  ✓   microSD card and reader\n  ✓   Wi-Fi or Ethernet",
-                    style="good",
-                )
+                yield Horizontal(text(name="logo"), classes="centerrow")
+                yield text("v0.1.0", "version", "center")
+                yield text("Get your 3D printer online.", style="center pad")
+                with Horizontal(classes="centerrow"):
+                    with Vertical(id="needs"):
+                        yield text("Before you begin, you’ll need", style="muted")
+                        yield text(
+                            "✓  Raspberry Pi and power supply\n"
+                            "✓  microSD card and reader\n"
+                            "✓  Wi-Fi or Ethernet",
+                            style="good",
+                        )
                 yield Horizontal(
-                    button("Get Started", "start", "primary"), classes="buttons"
-                )
-                yield Horizontal(
-                    button("I already have OctoPi installed", "existing", "link"),
-                    classes="buttons",
+                    button("Get Started →", "start", "primary"), classes="buttons"
                 )
             with Vertical(id="checks", classes="page"):
                 yield text("Inspecting this Mac…", "results", "list")
@@ -231,7 +260,17 @@ class Wizard(App):
             yield text(name="error")
             yield text("Tab  Move     Enter  Select     Ctrl+C  Quit", "hint")
 
+    def on_resize(self, event):
+        self.update_logo(event.size)
+
+    def update_logo(self, size):
+        compact = size.width < 62 or size.height < 21
+        logo = self.query_one("#logo", Static)
+        logo.set_class(compact, "small")
+        logo.update(wordmark(compact))
+
     def on_mount(self):
+        self.update_logo(self.size)
         self.go(0)
         self.set_interval(0.12, self.animate_status)
         self.check_machine()
@@ -260,7 +299,9 @@ class Wizard(App):
             "S P O O L U P   /   "
             + ("DISCOVERY" if step == 7 else f"STEP  {step + 1}  OF  7"),
         )
-        self.say("heading", self.titles[step])
+        self.query_one("#frame").set_class(step == 0, "landing")
+        self.query_one("#steps").display = step != 0
+        self.say("heading", self.titles[step] if step else "")
         if step == 0:
             self.imported = macwifi.Network()
             self.query_one("#wifiPass", Input).value = ""
@@ -268,6 +309,8 @@ class Wizard(App):
             "hint",
             "Writing in progress  ·  Do not disconnect"
             if step == 4
+            else "Enter  Continue     Ctrl+C  Quit"
+            if step == 0
             else "Tab  Move     Enter  Select     Ctrl+C  Quit",
         )
         for i, page in enumerate(self.query(".page")):
@@ -382,7 +425,7 @@ class Wizard(App):
                 self.go(2)
             else:
                 self.check_machine()
-        elif name in ("existing", "help"):
+        elif name == "help":
             self.go(7)
         elif name == "importWifi" and self.step == 2:
             if self.imported.psk:

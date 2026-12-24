@@ -15,6 +15,19 @@ except ModuleNotFoundError:
 
 @unittest.skipIf(Wizard is None, "Textual required")
 class WizardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_responsive_wordmark(self):
+        app = Wizard(lambda: ([], None), None)
+        async with app.run_test(size=(80, 24)) as pilot:
+            for width, height, logo in [(80, 24, "███████╗"), (50, 18, "S P O O L U P")]:
+                await pilot.resize_terminal(width, height)
+                await pilot.pause()
+                screen = "\n".join(
+                    row.text for row in app.screen._compositor.render_strips()
+                )
+                self.assertIn(logo, screen)
+                self.assertIn("Get Started →", screen)
+                self.assertIn("Ctrl+C", screen)
+
     async def test_walkthrough(self):
         card = macos.Card("disk8", "test", 128000000000, 111)
         app = Wizard(
@@ -67,13 +80,12 @@ class WizardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("192.168.1.5", rendered())
                 self.assertIn("Open OctoPrint", rendered())
 
-    async def test_existing(self):
+    async def test_welcome_only_offers_setup(self):
         app = Wizard(lambda: ([("!", "No card")], None), None)
         async with app.run_test(size=(60, 22)) as pilot:
-            await pilot.press("tab", "enter")
-            self.assertEqual(app.step, 7)
-            await pilot.press("escape")
-            self.assertEqual(app.step, 0)
+            self.assertFalse(list(app.query("#existing")))
+            await pilot.press("enter")
+            self.assertEqual(app.step, 1)
 
     async def test_wifi_once(self):
         card = macos.Card("disk8", "test", 128000000000, 111)
