@@ -8,6 +8,29 @@ from spoolup.__main__ import first_boot
 
 
 class Tests(unittest.TestCase):
+    def test_absent_and_invalid_media(self):
+        with patch.object(macos, "disks", return_value={"AllDisksAndPartitions": []}), patch.object(macos, "plist", return_value=[]):
+            with self.assertRaises(macos.NoSDCard):
+                macos.card()
+        disks = {"AllDisksAndPartitions": [{"DeviceIdentifier": "disk8"}]}
+        tokens = [{"BSD Name": "disk8", "IORegistryEntryID": 123}]
+        with patch.object(macos, "disks", return_value=disks), patch.object(
+            macos, "plist", side_effect=[tokens, {"BusProtocol": "Secure Digital", "WritableMedia": False}]
+        ):
+            with self.assertRaises(ValueError) as error:
+                macos.card()
+            self.assertNotIsInstance(error.exception, macos.NoSDCard)
+
+    def test_password_hash(self):
+        from spoolup.__main__ import password_hash
+        from passlib.hash import sha512_crypt
+
+        with patch("subprocess.run") as run:
+            hashed = password_hash("fixture-password")
+            run.assert_not_called()
+        self.assertTrue(sha512_crypt.verify("fixture-password", hashed))
+        self.assertTrue(hashed.startswith("$6$"))
+
     def test_interactive_display_modes(self):
         from spoolup import __main__ as cli
 
@@ -119,7 +142,6 @@ class Tests(unittest.TestCase):
 
 class WelcomeTests(unittest.TestCase):
     @patch("spoolup.__main__.sys.platform", "darwin")
-    @patch("spoolup.__main__.openssl_path", return_value="openssl")
     @patch("spoolup.macos.engine")
     @patch("spoolup.macos.discovery_ready", return_value=True)
     @patch("spoolup.macos.card")

@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+import subprocess
 import time
 import webbrowser
 
@@ -35,6 +36,13 @@ def wordmark(compact):
         logo.append(row[:42], f"rgb({248-7*i},{252-4*i},{255-3*i})")
         logo.append(row[42:], f"rgb({106-12*i},{249-8*i},{218-5*i})")
     return logo
+
+
+def status_rows(rows):
+    colors = {"✓": "#62e5bc", "!": "#ffbb83"}
+    return Text("\n").join(
+        Text(f"{mark}  {label}", style=colors.get(mark, "")) for mark, label in rows
+    )
 
 
 def button(label, name, kind=""):
@@ -71,23 +79,28 @@ class Wizard(App):
     #start:focus { background: #56dbc8; color: #09252b; text-style: bold; }
     .page { height: auto; width: 100%; display: none; }
     Static { height: auto; }
-    #steps { color: #60d8c9; text-align: center; margin-top: 1; }
+    #brand { color: #60d8c9; text-align: center; margin-top: 1; }
     #heading { text-style: bold; color: #ffffff; text-align: center; margin: 1 0; }
     .center { text-align: center; }
     .muted { color: #afc2d0; }
     .good { color: #62e5bc; }
-    .warning { color: #ffbb83; text-style: bold; }
+    #summary { width: 100%; height: auto; padding: 1 2;
+        background: #1c3041; margin-bottom: 1; }
+    #summary.small { padding: 0 1; }
+    #cardName { color: #ffffff; text-style: bold; }
+    #reviewNetwork { margin-top: 1; }
+    #reviewHost { color: #62e5bc; }
+    #edit:focus { background: #293e50; color: #effaff; text-style: bold; }
+    #install { min-width: 23; }
     .pad { margin: 1 0; }
-    .list { margin: 1 2; }
-    #hint { color: #9cb5c6; text-align: center; margin: 1 0 0 0; }
+    .list { margin: 0 2 1 2; }
     .buttons { height: auto; align: center middle; margin-top: 1; }
-    Button { border: none; min-width: 9; height: 1; padding: 0 2; margin: 0 1;
+    Button { border: none; min-width: 9; height: 3; padding: 0 2; margin: 0 1;
         background: #293e50; color: #deebf4; }
     Button.primary { background: #56dbc8; color: #09252b; text-style: bold; }
     Button.link { background: transparent; color: #77d9ed; }
-    Button.danger { background: #f89774; color: #211818; }
     Button:focus { border: none; text-style: bold underline; background: #e0f9f6; color: #0c2635; }
-    Button:hover { border: none; background: #bbf1e6; color: #09252b; }
+    Button:hover { border: none; tint: white 20%; text-style: bold underline; }
     .field { height: auto; margin-bottom: 0; }
     .field Static { width: 17; height: 1; }
     .field Input, Select { width: 1fr; }
@@ -102,13 +115,15 @@ class Wizard(App):
     """
     titles = [
         "Welcome to SpoolUp",
-        "Checking your system",
-        "Configure your server",
-        "Ready to install",
+        "Checking your SD card",
+        "Customize Setup",
+        "Ready to install OctoPi",
         "Installing OctoPi",
         "Power up your Raspberry Pi",
         "Your server is ready!",
         "Find your Raspberry Pi",
+        "Insert your SD card",
+        "Connect to Wi-Fi",
     ]
 
     def __init__(self, checks, make_script):
@@ -125,7 +140,7 @@ class Wizard(App):
 
     def compose(self):
         with VerticalScroll(id="frame"):
-            yield text(name="steps")
+            yield text("S P O O L U P", "brand")
             yield text(name="heading")
             with Vertical(id="welcome", classes="page"):
                 yield Horizontal(text(name="logo"), classes="centerrow")
@@ -144,14 +159,9 @@ class Wizard(App):
                     button("Get Started →", "start", "primary"), classes="buttons"
                 )
             with Vertical(id="checks", classes="page"):
-                yield text("Inspecting this Mac…", "results", "list")
-                yield text(
-                    "No changes have been made to the card.", style="center muted"
-                )
+                yield text("Checking the SD card…", "results", "list")
                 yield Horizontal(
-                    button("Back", "home"),
-                    button("Continue", "next", "primary"),
-                    classes="buttons",
+                    button("Retry", "next", "primary"), id="retry", classes="buttons"
                 )
             with Vertical(id="config", classes="page"):
                 yield field("Hostname", "host", "octopi")
@@ -199,17 +209,15 @@ class Wizard(App):
                     classes="buttons",
                 )
             with Vertical(id="review", classes="page"):
-                yield text(name="summary", style="list")
-                yield text(
-                    "⚠  All partitions on this card will be erased.", style="warning"
-                )
-                yield text(
-                    "macOS may ask for disk access. Approve only this card.",
-                    style="muted",
-                )
+                with Vertical(id="summary"):
+                    yield text(name="cardName", style="center")
+                    yield text(name="cardInfo", style="center muted")
+                    yield text(name="reviewNetwork", style="center")
+                    yield text(name="reviewHost", style="center")
+                yield text("Installing will erase this SD card.", style="center muted")
                 yield Horizontal(
-                    button("Back", "edit"),
-                    button("Erase & Install", "install", "danger"),
+                    button("Back", "edit", "link"),
+                    button("Erase & Install", "install", "primary"),
                     classes="buttons",
                 )
             with Vertical(id="write", classes="page"):
@@ -256,15 +264,34 @@ class Wizard(App):
                     button("Find OctoPrint", "locate", "primary"),
                     classes="buttons",
                 )
+            with Vertical(id="insert", classes="page"):
+                yield text(
+                    "Insert a writable SD card (8 GB or larger) into your Mac’s built-in SD reader. "
+                    "Use an SD adapter for a microSD card.",
+                    style="list",
+                )
+            with Vertical(id="connect", classes="page"):
+                yield text(
+                    "Connect your Raspberry Pi to this Mac’s Wi-Fi.",
+                    style="center",
+                )
+                yield Horizontal(
+                    button("Use Current Wi-Fi", "currentWifi", "primary"),
+                    classes="buttons",
+                )
+                yield Horizontal(
+                    button("Customize Setup", "customize", "link"),
+                    classes="centerrow",
+                )
             yield text(name="busy")
             yield text(name="error")
-            yield text("Tab  Move     Enter  Select     Ctrl+C  Quit", "hint")
 
     def on_resize(self, event):
         self.update_logo(event.size)
 
     def update_logo(self, size):
         compact = size.width < 62 or size.height < 21
+        self.query_one("#summary").set_class(compact, "small")
         logo = self.query_one("#logo", Static)
         logo.set_class(compact, "small")
         logo.update(wordmark(compact))
@@ -273,7 +300,6 @@ class Wizard(App):
         self.update_logo(self.size)
         self.go(0)
         self.set_interval(0.12, self.animate_status)
-        self.check_machine()
 
     def say(self, name, value):
         widget = self.query_one("#" + name, Static)
@@ -294,51 +320,80 @@ class Wizard(App):
         self.activity = ""
         self.say("busy", "")
         self.say("error", "")
-        self.say(
-            "steps",
-            "S P O O L U P   /   "
-            + ("DISCOVERY" if step == 7 else f"STEP  {step + 1}  OF  7"),
-        )
         self.query_one("#frame").set_class(step == 0, "landing")
-        self.query_one("#steps").display = step != 0
+        self.query_one("#brand").display = step != 0
         self.say("heading", self.titles[step] if step else "")
         if step == 0:
-            self.imported = macwifi.Network()
+            self.forget_wifi()
             self.query_one("#wifiPass", Input).value = ""
-        self.say(
-            "hint",
-            "Writing in progress  ·  Do not disconnect"
-            if step == 4
-            else "Enter  Continue     Ctrl+C  Quit"
-            if step == 0
-            else "Tab  Move     Enter  Select     Ctrl+C  Quit",
-        )
         for i, page in enumerate(self.query(".page")):
             page.display = i == step
-        focus = ["start", "next", "host", "edit", None, "help", "browser", "query"][
+        focus = ["start", "next", "host", "edit", None, "help", "browser", "query", None, "currentWifi"][
             step
         ]
         if focus:
             self.query_one("#" + focus).focus()
         self.query_one("#frame").scroll_home(animate=False)
 
-    def check_machine(self):
-        self.target = None
-        self.query_one("#next").disabled = True
-        self.say("results", "Checking Imager, SD card and network…")
-        self.run_worker(self.machine())
+    def check_card(self):
+        self.target = self.image = None
+        self.go(1)
+        self.say("results", "Checking the SD card…")
+        self.query_one("#retry").display = False
+        self.run_worker(self.machine(self.serial))
 
-    async def machine(self):
+    async def machine(self, serial):
+        if serial != self.serial:
+            return
         try:
-            rows, self.target = await asyncio.to_thread(self.checks)
+            rows, target = await asyncio.to_thread(self.checks)
         except Exception:
-            rows = [("!", "Could not inspect this Mac. Check permissions.")]
-        self.say("results", "\n\n".join(f"{mark}  {label}" for mark, label in rows))
-        next_button = self.query_one("#next", Button)
-        next_button.label = "Continue" if self.target else "Recheck"
-        next_button.disabled = False
-        if self.step == 1:
-            next_button.focus()
+            rows, target = [("!", "Could not inspect the SD reader.")], None
+        if serial != self.serial:
+            return
+        if not target and any(mark == "○" for mark, _ in rows):
+            if self.step != 8:
+                self.go(8)
+            self.activity = "Waiting for an SD card…"
+            serial = self.serial
+            self.set_timer(1, lambda: self.run_worker(self.machine(serial)))
+            return
+        if self.step == 8:
+            self.go(1)
+        self.target = target
+        if not target:
+            self.say("heading", "Check your SD card")
+            self.say("results", status_rows(rows))
+            self.show_retry()
+            return
+        self.preparing = True
+        self.say("heading", "SD card detected")
+        self.say("results", status_rows(rows))
+        try:
+            self.image = await asyncio.to_thread(
+                portable.prepare, notify=lambda msg: setattr(self, "activity", msg)
+            )
+            _, current = await asyncio.to_thread(self.checks)
+            if current != target:
+                self.target = self.image = None
+                self.say("heading", "Check your SD card")
+                self.say("results", "The card changed or was removed.")
+                self.show_retry()
+                return
+            self.go(9)
+        except Exception as exc:
+            self.say("results", status_rows([("!", "Could not prepare OctoPi.")]))
+            self.say("error", "Check the cached image and pinned release." if isinstance(exc, ValueError)
+                     else "Check your connection and available disk space.")
+            self.show_retry()
+        finally:
+            self.preparing = False
+            self.activity = ""
+            self.say("busy", "")
+
+    def show_retry(self):
+        self.query_one("#retry").display = True
+        self.query_one("#next").focus()
 
     def on_input_changed(self, event):
         if event.input.id == "host":
@@ -364,6 +419,12 @@ class Wizard(App):
             self.query_one("#wifiPass", Input).value = ""
 
     async def import_wifi(self):
+        quick = self.step == 9
+        self.query_one("#connect").disabled = True
+        if quick:
+            self.query_one("#network", Select).value = "wifi"
+            self.query_one("#ssid", Input).value = ""
+            self.query_one("#wifiPass", Input).value = ""
         self.query_one("#config").disabled = True
         self.say("error", "")
         self.activity = "Check for a macOS Wi-Fi permission prompt…"
@@ -378,20 +439,25 @@ class Wizard(App):
                 self.query_one("#wifiPass").parent.display = False
                 self.query_one("#importWifi", Button).label = "Enter Wi-Fi manually"
                 self.say(
-                    "wifiNote", "✓  Saved network selected. Confirm its name below."
+                    "wifiNote", "✓  Saved network selected."
                 )
             elif network.name:
                 self.say("wifiNote", "Network found. Enter its password below.")
             else:
                 self.say("wifiNote", "Network unavailable. Enter Wi-Fi details below.")
+            if quick:
+                if network.psk:
+                    await self.prepare()
+                    return
+                self.go(2)
+            self.query_one("#config").disabled = False
+            self.query_one("#wifiPass" if network.name and not network.psk else "#ssid").focus()
         finally:
             self.activity = ""
             self.say("busy", "")
+            self.query_one("#connect").disabled = False
             self.query_one("#config").disabled = False
             self.preparing = False
-            self.query_one(
-                "#ssid" if not self.val("ssid") or self.imported.psk else "#wifiPass"
-            ).focus()
 
     def on_input_submitted(self, event):
         if event.input.id == "query":
@@ -410,23 +476,23 @@ class Wizard(App):
             self.exit()
             return
         self.script = None
-        self.go({1: 0, 2: 1, 3: 2, 7: 0}.get(self.step, 0))
+        self.go({3: 2, 2: 9}.get(self.step, 0))
 
     def on_button_pressed(self, event):
         name = event.button.id
         if self.writing or self.preparing:
             return
-        if name in ("edit", "previous", "home", "backfind"):
+        if name in ("edit", "previous", "backfind"):
             self.action_back()
-        elif name == "start":
-            self.go(1)
-        elif name == "next":
-            if self.target:
-                self.go(2)
-            else:
-                self.check_machine()
+        elif name == "start" or (name == "next" and self.step == 1):
+            self.check_card()
         elif name == "help":
             self.go(7)
+        elif name == "customize" and self.step == 9:
+            self.go(2)
+        elif name == "currentWifi" and self.step == 9:
+            self.preparing = True
+            self.run_worker(self.import_wifi())
         elif name == "importWifi" and self.step == 2:
             if self.imported.psk:
                 self.forget_wifi()
@@ -472,19 +538,24 @@ class Wizard(App):
             except socket.gaierror:
                 pass
             else:
-                raise ValueError("That hostname is already in use. Pick another.")
-            self.activity = "Preparing and verifying OctoPi…"
-            self.image = await asyncio.to_thread(
-                portable.prepare, notify=lambda msg: setattr(self, "activity", msg)
-            )
+                raise ValueError("That hostname is already in use. Try another name, such as octopi-2.")
+            self.activity = "Checking the signed card writer…"
+            try:
+                await asyncio.to_thread(macos.engine)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise ValueError("Install official Raspberry Pi Imager 2.1.0 in Applications.") from exc
             self.script = script
             self.host = host
-            self.say(
-                "summary",
-                f"System       OctoPi 1.1.0  ·  SHA-256 verified\nDestination  {self.target}\nHostname     {host}.local\nNetwork      {wifi[0] + '  ·  Country ' + wifi[2] if wifi else 'Ethernet'}\nSSH          Key only · ~/.ssh/octopi-setup/{host}/",
-            )
+            card = self.target
+            self.say("cardName", f"{ascii(card.label)[1:-1]}  ·  {card.size / 1e9:.1f} GB")
+            self.say("cardInfo", f"SD card  ·  /dev/{card.name}")
+            network = f"{wifi[0]}  ·  {wifi[2]}" if wifi else "Ethernet"
+            self.say("reviewNetwork", network)
+            self.say("reviewHost", f"{host}.local")
             self.go(3)
         except ValueError as exc:
+            if self.step == 9:
+                self.go(2)
             self.say("error", str(exc))
         except Exception:
             self.say(
@@ -501,13 +572,12 @@ class Wizard(App):
         verify = stage == "Verifying"
         self.say(
             "tasks",
-            "✓  Image verified\n"
-            + (
-                "✓  Write SD card\n›  Verify installation"
-                if verify
-                else "›  Write SD card\n○  Verify installation"
-            )
-            + "\n○  Confirm safe ejection",
+            status_rows([
+                ("✓", "Image verified"),
+                ("✓" if verify else "›", "Write SD card"),
+                ("›" if verify else "○", "Verify installation"),
+                ("○", "Confirm safe ejection"),
+            ]),
         )
         n = min(30, pct * 30 // 100)
         self.say("progress", "█" * n + "░" * (30 - n) + f"  {pct}%")
@@ -537,7 +607,6 @@ class Wizard(App):
                 if isinstance(exc, ValueError)
                 else "Could not verify installation. Check Imager and disk permissions.",
             )
-            self.check_machine()
         else:
             self.go(5)
             self.query_one("#query", Input).value = self.host

@@ -52,7 +52,7 @@ def welcome(rows, ready):
     if ready:
         print("Ready to configure your Pi. Nothing is erased until you approve.")
     else:
-        print("Resolve the items marked !, then check again.")
+        print("Check the card and try again.")
     print("Ctrl+C to quit.\n")
 
 

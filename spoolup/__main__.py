@@ -31,37 +31,12 @@ def secret(label, confirm=True):
         return first
 
 
-def openssl_path():
-    ssl = next(
-        (
-            p
-            for p in (
-                "/opt/homebrew/opt/openssl@3/bin/openssl",
-                "/usr/local/opt/openssl@3/bin/openssl",
-            )
-            if Path(p).is_file()
-        ),
-        None,
-    )
-    if not ssl:
-        raise ValueError("Install Homebrew OpenSSL 3 for password hashing.")
-    return ssl
-
-
 def password_hash(password):
     if not 12 <= len(password.encode()) <= 128 or any(c in password for c in "\0\r\n"):
         raise ValueError("Use a Pi password of 12–128 bytes.")
-    ssl = openssl_path()
-    result = (
-        subprocess.run(
-            [ssl, "passwd", "-6", "-stdin"],
-            input=password.encode() + b"\n",
-            capture_output=True,
-            check=True,
-        )
-        .stdout.decode()
-        .strip()
-    )
+    from passlib.hash import sha512_crypt
+
+    result = sha512_crypt.using(rounds=5000).hash(password)
     if not re.fullmatch(r"\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}", result):
         raise ValueError("Could not hash the Pi account password.")
     return result
@@ -167,40 +142,15 @@ def find(host, wait, interactive=False):
 def preflight():
     from . import macos
 
-    rows = []
-    target = None
-    ready = True
-    for check, label, fallback in (
-        (
-            macos.engine,
-            "Raspberry Pi Imager 2.1.0 verified",
-            "Check Imager 2.1.0 in Applications.",
-        ),
-        (macos.card, "SD card", "Check SD reader access."),
-        (openssl_path, "OpenSSL 3 available", "Check OpenSSL 3."),
-    ):
-        try:
-            result = check()
-            if check is macos.card:
-                target = result
-                label += "  " + str(target)
-            rows.append(("✓", label))
-        except (OSError, ValueError, subprocess.SubprocessError) as err:
-            rows.append(("!", str(err) if isinstance(err, ValueError) else fallback))
-            ready = False
     try:
-        network = macos.discovery_ready()
+        target = macos.card()
+    except macos.NoSDCard as exc:
+        return [("○", str(exc))], None
+    except ValueError as exc:
+        return [("!", str(exc))], None
     except (OSError, subprocess.SubprocessError):
-        network = False
-    rows.append(
-        ("✓", "Bonjour configured on an active network")
-        if network
-        else (
-            "i",
-            "Bonjour unavailable or unconfirmed. You can use a private IP later.",
-        )
-    )
-    return rows, target if ready else None
+        return [("!", "Check SD reader access.")], None
+    return [("✓", f"SD card  {target}")], target
 
 
 def startup():
@@ -208,7 +158,7 @@ def startup():
         print("Card installation requires macOS.", file=sys.stderr)
         return 1
     while True:
-        with ui.status("Checking Imager, SD card and local discovery…"):
+        with ui.status("Checking the SD card…"):
             rows, target = preflight()
             ready = target is not None
         ui.welcome(rows, ready)
@@ -225,9 +175,10 @@ def install(image, target=None):
     from . import macos
 
     if target is None:
-        macos.engine()
         target = macos.card()
         print("Detected", target)
+    with ui.status("Preparing and verifying OctoPi…"):
+        selected = portable.prepare(image)
     ui.panel(
         "2 of 4  /  Configure your Pi",
         [
@@ -259,8 +210,7 @@ def install(image, target=None):
     del network
     script = first_boot(host, wifi)
     del wifi
-    with ui.status("Preparing and verifying OctoPi…"):
-        selected = portable.prepare(image)
+    macos.engine()
     ui.review(host, target)
     approval = (
         target if ask("Erase this card and install? y/N").lower() == "y" else None
@@ -319,8 +269,9 @@ def main(argv=None):
         if args.action == "check":
             from . import macos
 
+            target = macos.card()
             macos.engine()
-            print("Imager signature and version verified. Detected", macos.card())
+            print("Imager signature and version verified. Detected", target)
             if args.image:
                 print("Verified", portable.prepare(args.image))
             return 0

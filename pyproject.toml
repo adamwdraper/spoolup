@@ -8,7 +8,7 @@ readme = "README.md"
 license = {file = "LICENSE"}
 version = "0.1.0"
 requires-python = ">=3.9"
-dependencies = ["rich>=13.9,<16", "textual>=8.2,<9"]
+dependencies = ["passlib==1.7.4", "rich>=13.9,<16", "textual>=8.2,<9"]
 description = "Interactive OctoPi setup and local discovery"
 
 [project.scripts]
