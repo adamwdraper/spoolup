@@ -160,7 +160,8 @@ class WizardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.image.call_count, 3)
             self.assertEqual(app.target, other)
 
-    async def test_current_wifi_to_review(self):
+    @patch.object(portable, "region_hint", return_value="US")
+    async def test_current_wifi_to_review(self, _region):
         from spoolup import wifi
 
         card = macos.Card("disk8", "test", 128000000000, 111)
@@ -179,7 +180,7 @@ class WizardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(app.query_one("#customize").region.bottom, 18)
                 await pilot.press("enter")
                 await pilot.pause()
-                build.assert_called_once_with("octopi", ("Example Studio Network Upstairs", network, app.region))
+                build.assert_called_once_with("octopi", ("Example Studio Network Upstairs", network, "US"))
                 self.assertEqual(app.step, 3)
                 self.assertEqual(app.focused.id, "edit")
                 self.assertLessEqual(app.query_one("#install").region.bottom, 18)
@@ -195,6 +196,24 @@ class WizardTests(unittest.IsolatedAsyncioTestCase):
                         region = app.query_one(selector).region
                         self.assertEqual(2 * region.x + region.width, width)
                 writer.assert_not_called()
+
+    async def test_current_wifi_missing_region(self):
+        from spoolup import wifi
+
+        card = macos.Card("disk8", "test", 128000000000, 111)
+        build = Mock()
+        with (
+            patch.object(portable, "region_hint", return_value=""),
+            patch.object(wifi, "request", return_value=wifi.Network("Garden", "a" * 64)),
+        ):
+            app = Wizard(lambda: ([("✓", "Card ready")], card), build)
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.press("enter", "enter")
+                await pilot.pause()
+                self.assertEqual(app.step, 2)
+                self.assertEqual(app.val("country"), "")
+                self.assertIn("two-letter Wi-Fi country", str(app.query_one("#error").content))
+                build.assert_not_called()
 
     async def test_wifi_once(self):
         card = macos.Card("disk8", "test", 128000000000, 111)

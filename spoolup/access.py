@@ -133,6 +133,11 @@ def connect(host, command):
                 else "No local OctoPi SSH profile yet."
             )
         host = profiles[0]
+    profile = checked_profile(host)
+    return subprocess.call(["/usr/bin/ssh", "-F", str(profile), host, *command])
+
+
+def checked_profile(host):
     dest = directory(host)
     for folder in (dest.parent, dest):
         check_owner(folder, folder=True)
@@ -141,4 +146,24 @@ def connect(host, command):
     check_owner(dest / "id_ed25519")
     if profile.read_text() != config(host):
         raise ValueError("Unexpected SSH profile.")
-    return subprocess.call(["/usr/bin/ssh", "-F", str(profile), host, *command])
+    return profile
+
+
+def check_ssh(host):
+    """Only run a no-op on a managed Pi with a previously trusted host key."""
+    profile = checked_profile(host)
+    result = subprocess.run(
+        [
+            "/usr/bin/ssh", "-F", str(profile),
+            "-o", "StrictHostKeyChecking=yes",
+            "-o", "BatchMode=yes",
+            "-o", "UpdateHostKeys=no",
+            "-o", "ConnectTimeout=5",
+            host, "true",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+    )
+    return result.returncode == 0

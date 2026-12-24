@@ -1,25 +1,62 @@
 # SpoolUp
 
-A terminal wizard for preparing an OctoPi card and finding OctoPrint after first boot. No desktop app or AI agent is needed. Card writing is currently limited to Macs with a built-in SD reader.
+Get a USB 3D printer online with a Raspberry Pi and OctoPrint. SpoolUp prepares an OctoPi microSD card, configures Wi-Fi and finds OctoPrint after first boot. Connect the printer to the Pi over USB and finish printer setup in OctoPrint.
 
-## Start here
+**[Set up with an AI agent](#quick-start-for-agents)** · **[Run the wizard](#run-the-wizard)** · **[Command reference](#command-reference)**
 
-With Python 3.9 or later, install the development version in a virtual environment.
+Give your local agent this repository and ask, “Use SpoolUp to get my 3D printer online.” The agent runs `spoolup` in the background and guides you through permissions and physical steps in chat. Prefer to do it yourself? Run `spoolup --wizard` in Terminal.
+
+## Install SpoolUp
+
+For a new card, run on the user's Mac with a built-in SD reader, Python 3.9 or later and [Raspberry Pi Imager 2.1.0](https://github.com/raspberrypi/rpi-imager/releases/tag/v2.1.0) in Applications. Have a Raspberry Pi, power supply and a backed-up microSD card of at least 8 GB ready. [Full requirements](#prepare-a-card)
+
+If you already have the repository, start in its root. Otherwise, clone it first.
 
 ```sh
 git clone https://github.com/adamwdraper/spoolup.git
 cd spoolup
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install .
-spoolup
 ```
 
-On subsequent runs, use `./setup` from the checkout. On Windows, use `py -m spoolup` from the checkout for discovery and verification.
+Install once for both the wizard and the agent. Reuse an existing `.venv` if available.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+./setup --help
+```
+
+## Quick start for agents
+
+If the user gives you this repository and asks you to get their printer online, [install SpoolUp](#install-spoolup) on their Mac. The CLI includes agent support. No separate skill or service is required.
+
+**Check for an existing Pi first.** On the user's network, run the following read-only command. Substitute a known hostname or private IP if the user provided one.
+
+```sh
+./setup find octopi --json
+```
+
+If OctoPrint responds, show the URL and ask the user to confirm the device. Stop there. A failed lookup alone does not mean a card needs rewriting. For a Pi that is already set up or still booting, retry discovery with `./setup find octopi --wait 300 --json` or use its private IP.
+
+**For a new installation**, run this command once on the user's Mac with a visible desktop. Wi-Fi is the default.
+
+```sh
+./setup
+```
+
+Read [JSON events](#reading-the-stream) from stdout. Keep the process running through `waiting` events and tell the user which local permission or physical action is needed. The user approves the exact card in macOS. Never collect passwords in chat, automate approval or restart an installation after a timeout. After ejection, guide the user through moving the card and powering on the Pi. Report success only for the stages actually verified.
+
+## Run the wizard
+
+Open Terminal in the checkout and run `./setup --wizard`. The launcher uses the local virtual environment automatically. See [Prepare a card](#prepare-a-card) for the walkthrough.
+
+## Command reference
+
+Use `./setup` in place of `spoolup` below, or run `source .venv/bin/activate` to use the installed command. On Windows, use `py -m spoolup` from the checkout for discovery and verification.
 
 | Command | Purpose | Scope |
 | --- | --- | --- |
-| `spoolup` | Full-screen macOS wizard with automatic checks. | Interactive terminal |
+| `spoolup` | Default agent setup with JSON events and local approval dialogs | macOS |
+| `spoolup --wizard` | Full-screen guided setup | Interactive macOS terminal |
 | `spoolup verify` | Download and check the pinned image or verify the cache | Portable |
 | `spoolup verify --image path/to/file.img` | Verify an uncompressed local image | Portable |
 | `spoolup find` | Check for an existing Pi at octopi.local | Portable |
@@ -27,19 +64,76 @@ On subsequent runs, use `./setup` from the checkout. On Windows, use `py -m spoo
 | `spoolup find 192.168.1.20` | Check a specific private IP once | Portable |
 | `spoolup check` | Inspect Imager and the card without writing | macOS |
 | `spoolup ssh` | Connect to the only managed Pi without entering a username | Installation Mac |
-| `spoolup install` | Configure, review, write and wait for the Pi | macOS |
+| `spoolup install` | Same as `spoolup`. Also accepts the original `install --agent` syntax | macOS |
+| `spoolup status --json` | Check for OctoPrint at octopi.local | Portable |
+| `spoolup --inline` | Scrolling setup prompts | Interactive macOS terminal |
 
-Substitute `./setup` for `spoolup` when running from source. Use `--plain` before the subcommand for simple text. Redirected output is automatically plain. No unattended erase option is provided. Portable paths have been exercised on macOS only.
+Use `spoolup --plain` for unstyled interactive setup. Agent setup always emits JSON Lines, even in a terminal. No unattended erase option is provided. Portable paths have been exercised on macOS only.
 
 ## Prepare a card
 
 The current writer requires a built-in Mac SD reader, a writable card of at least 8 GB, and official [Raspberry Pi Imager 2.1.0](https://github.com/raspberrypi/rpi-imager/releases/tag/v2.1.0) installed in Applications. SpoolUp installs its password hashing library automatically. No separate OpenSSL installation is needed. The CLI pins OctoPi 1.1.0 with OctoPrint 2.0.3. Allow 5.1 GB of free space. For other readers or systems, use the [official imaging guide](https://octoprint.org/download/) and return here for discovery.
 
-1. **Back up your card.** Choose **Get Started**. If prompted, insert the card. The wizard detects it automatically. The first run shows **Downloading OctoPi…** followed by **Preparing OctoPi…**. Later runs reuse the cached image. SpoolUp verifies the image before network setup every time. Use Tab to move and Enter to select. For scrolling prompts, run `spoolup --inline`. Keep the suggested hostname unless another Pi uses it. The installer manages the Linux login.
+1. **Back up your card.** Run `spoolup --wizard` and choose **Get Started**. If prompted, insert the card. The wizard detects it automatically. The first run shows **Downloading OctoPi…** followed by **Preparing OctoPi…**. Later runs reuse the cached image. SpoolUp verifies the image before network setup every time. Use Tab to move and Enter to select. For scrolling prompts, run `spoolup --inline`. Keep the suggested hostname unless another Pi uses it. The installer manages the Linux login.
 2. Choose **Use Current Wi-Fi** to import this Mac’s network and go directly to installation review. Choose **Customize Setup** to change the hostname, use Ethernet, or enter Wi-Fi details manually. The optional macOS helper needs Apple Command Line Tools on first use. Allow Location Services for the network name, then confirm the displayed network before Keychain access. If the name or saved password is unavailable, fill in the missing fields. The wizard suggests a country from your Mac’s region. Change the suggested Wi-Fi country if the Pi will operate elsewhere. Use 2.4 GHz for a Pi 3B. Select Ethernet from the network list, or leave the Wi-Fi name blank in inline mode. Passwords are hidden.
 3. Verify the card label, size and identifier. **Approval erases every partition.** Choose **Erase & Install** once to approve that card. **Back** is focused by default. In the inline CLI use y to confirm or Enter to cancel. Imager requests access to the selected disk using macOS authorization without registering a background helper. Approve only that card. Manual network entry avoids the optional Location and Keychain prompts. macOS may still request separate privacy permissions. Do not remove it during writing or verification.
 4. After confirmed ejection, insert the card into the powered-off Pi, connect Ethernet if selected and power it on. In the inline CLI, press Enter to wait or type `skip` to finish later. The full-screen wizard waits automatically. Choose **Troubleshoot** to enter an IP address or **Finish later** to leave. First boot can take several minutes.
 5. Confirm the detected address belongs to the Pi before opening the browser. The OctoPrint wizard handles web credentials and printer setup. A login screen may mean an existing installation.
+
+## Agent mode
+
+Run `spoolup` as the logged-in user on a Mac with a visible desktop. Agents can read stdout through a pipe. Keep the Mac available for the user's permission and disk approval dialogs. Never send answers to those dialogs or pass secrets on the command line.
+
+```sh
+spoolup
+```
+
+The default hostname is `octopi`. SpoolUp waits up to 300 seconds for a suitable card, checks Imager and the hostname, then prepares the pinned image. It requests the Mac’s current Wi-Fi through the local helper. The user confirms the network and handles macOS permissions. Missing credentials stop setup before erasure. Use the wizard for manual entry. Ethernet requires an explicit `--network ethernet`.
+
+The Mac shows the exact card label, capacity and disk identifier with **Cancel** selected. Only **Erase & Install** approves that card. Imager may also request disk access. Once SpoolUp confirms ejection, transfer the card to the powered-off Pi, connect Ethernet if selected, and power on. Discovery starts automatically.
+
+| Option | Meaning |
+| --- | --- |
+| `--hostname workshop` | Use workshop.local instead of octopi.local |
+| `--country CA` | Override the Mac region for Wi-Fi when the Pi will operate elsewhere |
+| `--image FILE` | Verify a local image against the pinned release |
+| `--card-wait 60` | Wait up to 60 seconds for a card. Zero checks once |
+| `--wait 600` | Wait up to 600 seconds for OctoPrint after ejection. Default 300 |
+| `--json` | Optional for setup. Use with `check`, `verify`, `find` or `status` for single-object output |
+
+### Reading the stream
+
+Parse one JSON object per stdout line. Only `waiting` and `progress` are intermediate. While waiting, keep the same process running and show the action to the user. An example of two intermediate events follows.
+
+```jsonl
+{"status":"waiting","action":"insert_sd_card"}
+{"status":"progress","stage":"writing","percent":35}
+```
+
+| Event | Agent response |
+| --- | --- |
+| `waiting` | Follow `action` to insert the card, authorize Wi-Fi, approve erasure, authorize disk access, or transfer the ejected card and power on the Pi |
+| `progress` | Show `stage` and `percent` when present |
+| `complete` (exit 0) | For discovery, show the URL and have the user confirm the device before entering credentials |
+| `action_required` (exit 2) | Stop and resolve the named action. For `retry_discovery`, use `find` with a longer wait or private IP |
+| `cancelled` (exit 2) | Respect the user's cancellation |
+| `error` (exit 1) or `interrupted` (exit 130) | Stop. If writing or ejection is uncertain, do not boot the card or retry automatically |
+
+An incomplete stream is not proof of success. Never repeat an installation automatically. JSON omits Wi-Fi names, passwords, derived keys, disk labels, scripts and local file paths. HTTP discovery reports `identity_verified: false` even when the page looks like OctoPrint.
+
+### Individual checks
+
+These commands each return one JSON object. `status` is an alias for `find` and performs a live check.
+
+```sh
+spoolup check --json
+spoolup verify --json
+spoolup find octopi --wait 300 --json
+spoolup status workshop --json
+spoolup status workshop --json --check-ssh
+```
+
+Use `--check-ssh` only after the user verifies the host fingerprint. It runs a no-op through the managed SSH profile, requires an already trusted host key and never accepts a new or changed key. It does not authenticate the HTTP page. Installation never opens an SSH session automatically.
 
 ## SSH for local agents
 
@@ -57,7 +151,7 @@ Import requests only the currently connected network. SpoolUp checks the system 
 
 ## Instructions for coding agents
 
-For an explicit setup request, launch the wizard in the user's visible interactive terminal. Leave credentials, disk selection and approvals to the user. Never pipe answers, use raw writes or run the whole CLI as root. Report the last verified stage separately from physical boot.
+For an explicit agent installation, follow [Agent mode](#agent-mode). For a guided setup request, launch `spoolup --wizard` in the user's visible interactive terminal. Leave credentials, disk selection and approvals to the user. Never pipe answers, use raw writes or run the whole CLI as root. Report the last verified stage separately from physical boot.
 
 ## Development
 

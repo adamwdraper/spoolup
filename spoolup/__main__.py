@@ -107,36 +107,36 @@ def first_boot(host, wifi=None):
     return render
 
 
-def find(host, wait, interactive=False):
-    host = portable.address(host)
+def lookup(host, wait):
     deadline = time.monotonic() + wait
-    print(f"Looking for OctoPrint at {host}…", flush=True)
     while True:
         try:
-            with ui.status("Checking the OctoPrint web interface…"):
-                result = portable.inspect(host)
+            result = portable.inspect(host)
             if result:
-                url = f"http://{host}/"
-                print(
-                    result,
-                    url,
-                    "\nConfirm this is your Pi before entering credentials.",
-                )
-                if interactive and ask("Open browser? y/N").lower() == "y":
-                    webbrowser.open(url)
-                return 0
+                return result, None
             why = "No recognized OctoPrint page"
         except socket.gaierror:
             why = "Hostname unavailable"
         except (OSError, http.client.HTTPException):
             why = "Web server unavailable"
         if time.monotonic() >= deadline:
-            print(
-                why
-                + ". Check power and your network. Retry with spoolup find followed by the Pi’s private IP."
-            )
-            return 1
+            return None, why
         time.sleep(min(3, max(0, deadline - time.monotonic())))
+
+
+def find(host, wait, interactive=False):
+    host = portable.address(host)
+    print(f"Looking for OctoPrint at {host}…", flush=True)
+    with ui.status("Checking the OctoPrint web interface…"):
+        result, why = lookup(host, wait)
+    if not result:
+        print(why + ". Check power and your network. Retry with spoolup find followed by the Pi’s private IP.")
+        return 1
+    url = f"http://{host}/"
+    print(result, url, "\nConfirm this is your Pi before entering credentials.")
+    if interactive and ask("Open browser? y/N").lower() == "y":
+        webbrowser.open(url)
+    return 0
 
 
 def preflight():
@@ -229,42 +229,103 @@ def install(image, target=None):
     return find(host, 300, True)
 
 
+class AgentParser(argparse.ArgumentParser):
+    """Avoid echoing invalid arguments (which may contain secrets)."""
+
+    def error(self, message):
+        from .agent import emit
+
+        emit("error", stage="arguments", code="invalid_arguments")
+        self.exit(1)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        prog="spoolup", description="Guided OctoPi installation and local discovery"
+    argv = sys.argv[1:] if argv is None else argv
+    # Bare invocation and installation options share the install parser.
+    install_flags = {"--agent", "--json", "--network", "--hostname", "--country",
+                     "--image", "--card-wait", "--wait"}
+    if not argv or argv[0].partition("=")[0] in install_flags:
+        argv = ["install", *argv]
+    # Unknown first arguments belong to the default agent interface. Ordinary
+    # argparse errors can echo a sensitive argument to stderr.
+    other_modes = {"--wizard", "--fullscreen", "--inline", "--plain",
+                   "check", "verify", "ssh", "find", "status"}
+    machine = argv[0] not in other_modes or "--agent" in argv or "--json" in argv
+    parser_type = AgentParser if machine else argparse.ArgumentParser
+    parser = parser_type(
+        prog="spoolup",
+        description="Run without arguments for Wi-Fi-first OctoPi setup with JSON Lines "
+                    "and local Mac approvals. Use --wizard for guided setup.",
+        epilog="Run spoolup install --help for installation options.",
     )
     parser.add_argument(
         "--plain", action="store_true", help="Disable styled terminal output"
     )
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--fullscreen", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument("--wizard", "--fullscreen", action="store_true",
+                      help="Open the full-screen macOS wizard")
     mode.add_argument(
-        "--inline", action="store_true", help="Use scrolling prompts instead of the full-screen macOS wizard"
+        "--inline", action="store_true", help="Use scrolling setup prompts"
     )
     commands = parser.add_subparsers(dest="action")
     for name, desc in (
-        ("install", "Guided SD installation (macOS)"),
+        ("install", "Wi-Fi-first agent installation (default on macOS)"),
         ("check", "Read-only Mac preflight and optional local image verification"),
         ("verify", "Verify a local image or fetch and verify the pinned image"),
     ):
         cmd = commands.add_parser(name, help=desc)
         cmd.add_argument("--image", type=Path, help="Uncompressed OctoPi .img")
+        cmd.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+        if name == "install":
+            cmd.add_argument("--agent", action="store_true", help=argparse.SUPPRESS)
+            cmd.add_argument("--network", choices=("wifi", "ethernet"), help="Agent network (default wifi)")
+            cmd.add_argument("--hostname", help="Agent hostname (default octopi)")
+            cmd.add_argument("--country", help="Two-letter Wi-Fi country for agent setup")
+            cmd.add_argument("--card-wait", type=int, help="Seconds to wait for a card (default 300)")
+            cmd.add_argument("--wait", type=int, help="Seconds to wait for first boot (default 300)")
     ssh = commands.add_parser(
         "ssh", help="Use this computer’s managed key for an installed Pi"
     )
     ssh.add_argument("host", nargs="?")
     ssh.add_argument("command", nargs=argparse.REMAINDER)
     discover = commands.add_parser(
-        "find", help="Look for an OctoPrint dashboard without writing a card"
+        "find", aliases=["status"], help="Look for an OctoPrint dashboard without writing a card"
     )
     discover.add_argument("host", nargs="?", default="octopi")
     discover.add_argument("--wait", type=int, default=0, help="Seconds to retry")
+    discover.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    discover.add_argument("--check-ssh", action="store_true",
+                          help="With --json, check managed SSH access to a previously verified host")
     args = parser.parse_args(argv)
+    if getattr(args, "check_ssh", False) and not args.json:
+        parser.error("--check-ssh requires --json")
+    if args.wizard and args.action is not None:
+        parser.error("Use --wizard without a subcommand")
+    if args.action == "install":
+        if args.inline or args.plain:
+            if args.agent or args.json or any(value is not None for value in (
+                args.network, args.hostname, args.country, args.card_wait, args.wait
+            )):
+                parser.error("Agent options cannot be combined with inline setup")
+        else:
+            args.json = True
+            if args.network == "ethernet" and args.country is not None:
+                parser.error("--country only applies to Wi-Fi")
+            args.network = args.network or "wifi"
+            args.hostname = "octopi" if args.hostname is None else args.hostname
+            args.card_wait = 300 if args.card_wait is None else args.card_wait
+            args.wait = 300 if args.wait is None else args.wait
+    if getattr(args, "json", False):
+        from . import agent
+
+        if getattr(args, "wait", 0) < 0 or getattr(args, "card_wait", 0) < 0:
+            parser.error("Wait times must be nonnegative")
+        return agent.run(args, first_boot, lookup)
     ui.configure(args.plain)
     try:
         if args.action == "ssh":
             return access.connect(args.host, args.command)
-        if args.action == "find":
+        if args.action in ("find", "status"):
             return find(args.host, args.wait)
         if args.action == "check":
             from . import macos
@@ -287,7 +348,7 @@ def main(argv=None):
             if not sys.stdin.isatty() or not sys.stdout.isatty():
                 parser.print_help()
                 return 0
-            if not args.inline and ui.console and sys.platform == "darwin":
+            if args.wizard and ui.console and sys.platform == "darwin":
                 try:
                     from .wizard import Wizard
                 except ModuleNotFoundError as exc:

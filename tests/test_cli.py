@@ -40,11 +40,16 @@ class Tests(unittest.TestCase):
             cli, "ui"
         ), patch.object(cli, "startup", return_value=0) as startup:
             with patch.dict("sys.modules", {"spoolup.wizard": unittest.mock.Mock()}) as modules:
-                self.assertEqual(cli.main([]), 0)
+                self.assertEqual(cli.main(["--wizard"]), 0)
                 modules["spoolup.wizard"].Wizard.return_value.run.assert_called_once_with()
                 startup.assert_not_called()
             self.assertEqual(cli.main(["--inline"]), 0)
             startup.assert_called_once_with()
+            self.assertEqual(cli.main(["--plain"]), 0)
+            self.assertEqual(startup.call_count, 2)
+            with patch.object(cli, "install", return_value=0) as install:
+                self.assertEqual(cli.main(["--inline", "install"]), 0)
+                install.assert_called_once_with(None)
 
     def test_address(self):
         self.assertEqual(portable.address("Office"), "office.local")

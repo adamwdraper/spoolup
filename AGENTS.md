@@ -15,7 +15,7 @@ Read [README.md](README.md) for the user workflow and [PRD.md](PRD.md) for scope
 Help a maker get a Raspberry Pi online and reach the OctoPrint setup wizard in one guided terminal session. Keep the Pi dedicated to printer control. OctoPrint owns accounts, printer profiles and print jobs. CAD, slicing, MCP servers and AI print orchestration belong in separate projects. Agents use the same documented CLI as people.
 
 - `spoolup/__main__.py` dispatches commands, handles inline setup and prepares first boot. `wizard.py` owns the Textual screens. `ui.py` handles Rich and plain output.
-- Default to the full-screen macOS wizard. Keep the borderless wordmark responsive, support keyboard navigation and minimize typing. Preserve `--inline` and `--plain`. Keep `spoolup find` separate from onboarding. Automatic discovery after installation stays in the wizard.
+- Default to Wi-Fi-first agent setup with JSON Lines and local macOS approval dialogs. Use `--wizard` for the full-screen macOS wizard. Keep the borderless wordmark responsive, support keyboard navigation and minimize typing. Preserve `--inline` and `--plain`. Keep `spoolup find` separate from onboarding. Keep automatic discovery after installation in both flows.
 - `portable.py` handles image preparation and discovery. `macos.py` validates the reader, card and signed Raspberry Pi Imager and runs the writer. Only the built-in macOS SD reader is currently supported for writing.
 - `wifi.py` and `WiFi.m` handle optional, permission-based Wi-Fi import. Keep manual entry and Ethernet available. `access.py` manages per-host SSH identities. Preserve compatibility with existing keys under `~/.ssh/octopi-setup/<hostname>/`.
 
@@ -37,4 +37,4 @@ python3 -m venv .venv
 git diff --check
 ```
 
-Reuse an existing environment when available. Run `./setup` for a visual preview and stop before disk approval. Test both standard and compact terminal sizes. Use Textual pilot tests and mocks for media writes, network access and credentials. Check that UI tests actually ran when Textual is optional. A mocked write does not establish that a real card boots.
+Reuse an existing environment when available. Run `./setup --wizard` for a visual preview and stop before disk approval. Test both standard and compact terminal sizes. Use Textual pilot tests and mocks for media writes, network access and credentials. Check that UI tests actually ran when Textual is optional. A mocked write does not establish that a real card boots.
