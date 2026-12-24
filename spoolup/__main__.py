@@ -1,0 +1,372 @@
+import argparse
+import base64
+import getpass
+import hashlib
+import http.client
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import warnings
+import webbrowser
+import zipfile
+from pathlib import Path
+
+from . import access, portable, ui
+from . import wifi as macwifi
+
+
+def ask(label, default=""):
+    return input(label + (f" [{default}]" if default else "") + ": ").strip() or default
+
+
+def secret(label, confirm=True):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        first = getpass.getpass(label + ": ")
+        if confirm and first != getpass.getpass("Repeat " + label + ": "):
+            raise ValueError("Passwords do not match.")
+        return first
+
+
+def openssl_path():
+    ssl = next(
+        (
+            p
+            for p in (
+                "/opt/homebrew/opt/openssl@3/bin/openssl",
+                "/usr/local/opt/openssl@3/bin/openssl",
+            )
+            if Path(p).is_file()
+        ),
+        None,
+    )
+    if not ssl:
+        raise ValueError("Install Homebrew OpenSSL 3 for password hashing.")
+    return ssl
+
+
+def password_hash(password):
+    if not 12 <= len(password.encode()) <= 128 or any(c in password for c in "\0\r\n"):
+        raise ValueError("Use a Pi password of 12–128 bytes.")
+    ssl = openssl_path()
+    result = (
+        subprocess.run(
+            [ssl, "passwd", "-6", "-stdin"],
+            input=password.encode() + b"\n",
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode()
+        .strip()
+    )
+    if not re.fullmatch(r"\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}", result):
+        raise ValueError("Could not hash the Pi account password.")
+    return result
+
+
+def first_boot(host, wifi=None):
+    """Prepare a deferred installer, without persisting any keys until approval."""
+    portable.hostname(host)
+    network = []
+    if wifi:
+        ssid, phrase, country = wifi
+        if not (
+            1 <= len(ssid.encode()) <= 32
+            and ssid.isprintable()
+            and ssid == ssid.strip()
+            and not ssid.startswith("-")
+            and "\\" not in ssid
+            and re.fullmatch("[A-Z]{2}", country)
+        ):
+            raise ValueError(
+                "Check Wi-Fi name, WPA2 passphrase and two-letter country code."
+            )
+        if isinstance(phrase, macwifi.Network):
+            if phrase.name != ssid or not re.fullmatch("[0-9a-f]{64}", phrase.psk):
+                raise ValueError("Network changed. Select Wi-Fi again.")
+            psk = phrase.psk
+        else:
+            if not re.fullmatch("[ -~]{8,63}", phrase):
+                raise ValueError("Use an 8–63 character WPA2 passphrase.")
+            psk = hashlib.pbkdf2_hmac(
+                "sha1", phrase.encode(), ssid.encode(), 4096, 32
+            ).hex()
+        encoded = base64.b64encode(ssid.encode()).decode()
+        network += [
+            f"ssid=$(printf '%s' '{encoded}' | base64 -d)",
+            f"\"$custom\" set_wlan \"$ssid\" '{psk}' '{country}'",
+            "rfkill unblock wifi || true",
+        ]
+
+    def render():
+        key = access.provision(host)
+        if not re.fullmatch(
+            r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}", key
+        ):
+            raise ValueError("Invalid generated SSH public key.")
+        hashed = password_hash(secrets.token_urlsafe(48))
+        lines = [
+            "#!/bin/bash",
+            "set -eu",
+            "boot=/boot/firmware",
+            'test -f "$boot/cmdline.txt" || boot=/boot',
+            "custom=/usr/lib/raspberrypi-sys-mods/imager_custom",
+            'rm -f "$boot/ssh" "$boot/ssh.txt" "$boot/userconf.txt" "$boot/userconf"',
+            f"/usr/lib/userconf-pi/userconf '{access.ACCOUNT}' '{hashed}'",
+            f'"$custom" set_hostname {host}',
+            *network,
+            "install -d -m 755 /etc/ssh/sshd_config.d",
+            "printf '%s\\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'AuthenticationMethods publickey' > /etc/ssh/sshd_config.d/00-octopi-setup.conf",
+            f"\"$custom\" enable_ssh -k '{key}'",
+            "sed -i 's/ systemd.run=.*$//' \"$boot/cmdline.txt\"",
+            'rm -f "$boot/firstrun.sh"',
+            "sync",
+            "exit 0",
+            "",
+        ]
+        return "\n".join(lines)
+
+    return render
+
+
+def find(host, wait, interactive=False):
+    host = portable.address(host)
+    deadline = time.monotonic() + wait
+    print(f"Looking for OctoPrint at {host}…", flush=True)
+    while True:
+        try:
+            with ui.status("Checking the OctoPrint web interface…"):
+                result = portable.inspect(host)
+            if result:
+                url = f"http://{host}/"
+                print(
+                    result,
+                    url,
+                    "\nConfirm this is your Pi before entering credentials.",
+                )
+                if interactive and ask("Open browser? y/N").lower() == "y":
+                    webbrowser.open(url)
+                return 0
+            why = "No recognized OctoPrint page"
+        except socket.gaierror:
+            why = "Hostname unavailable"
+        except (OSError, http.client.HTTPException):
+            why = "Web server unavailable"
+        if time.monotonic() >= deadline:
+            print(
+                why
+                + ". Check power and your network. Retry with find and the Pi’s private IP."
+            )
+            return 1
+        time.sleep(min(3, max(0, deadline - time.monotonic())))
+
+
+def preflight():
+    from . import macos
+
+    rows = []
+    target = None
+    ready = True
+    for check, label, fallback in (
+        (
+            macos.engine,
+            "Raspberry Pi Imager 2.1.0 verified",
+            "Check Imager 2.1.0 in Applications.",
+        ),
+        (macos.card, "SD card", "Check SD reader access."),
+        (openssl_path, "OpenSSL 3 available", "Check OpenSSL 3."),
+    ):
+        try:
+            result = check()
+            if check is macos.card:
+                target = result
+                label += "  " + str(target)
+            rows.append(("✓", label))
+        except (OSError, ValueError, subprocess.SubprocessError) as err:
+            rows.append(("!", str(err) if isinstance(err, ValueError) else fallback))
+            ready = False
+    try:
+        network = macos.discovery_ready()
+    except (OSError, subprocess.SubprocessError):
+        network = False
+    rows.append(
+        ("✓", "Bonjour configured on an active network")
+        if network
+        else (
+            "i",
+            "Bonjour unavailable or unconfirmed. You can use a private IP later.",
+        )
+    )
+    return rows, target if ready else None
+
+
+def startup():
+    if sys.platform != "darwin":
+        return find(ask("Existing Pi hostname or private IPv4", "octopi"), 300, True)
+    while True:
+        with ui.status("Checking Imager, SD card and local discovery…"):
+            rows, target = preflight()
+            ready = target is not None
+        ui.welcome(rows, ready)
+        while True:
+            action = (
+                input(
+                    "Press Enter to continue: " if ready else "Press Enter to recheck: "
+                )
+                .strip()
+                .lower()
+            )
+            if action == "find":
+                return find(ask("Hostname or private IPv4", "octopi"), 300, True)
+            if not action:
+                break
+            print("Press Enter or type find.")
+        if ready:
+            return install(None, target)
+
+
+def install(image, target=None):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError("Installation requires an interactive terminal.")
+    from . import macos
+
+    if target is None:
+        macos.engine()
+        target = macos.card()
+        print("Detected", target)
+    ui.panel(
+        "2 of 4  /  Configure your Pi",
+        [
+            ("Account", "Created automatically. No login details to remember."),
+            ("Network", "Choose Wi-Fi or leave its name blank for Ethernet."),
+            ("SSH", "Key-only access. The private key stays on this computer."),
+        ],
+    )
+    host = portable.hostname(ask("Pi hostname", "octopi"))
+    try:
+        socket.getaddrinfo(host + ".local", 80)
+    except socket.gaierror:
+        pass
+    else:
+        raise ValueError(
+            "Hostname already resolves. Choose a different name or use find."
+        )
+    network = macwifi.Network()
+    if ask("Use this Mac’s current Wi-Fi with permission? y/N").lower() == "y":
+        network = macwifi.request()
+    ssid = network.name or input("Wi-Fi name (Enter for Ethernet): ")
+    if network.name:
+        print("Current network:", ascii(ssid))
+    wifi = None
+    if ssid:
+        credential = network if network.psk else secret("Wi-Fi password", confirm=False)
+        wifi = (ssid, credential, ask("Wi-Fi country", portable.region_hint()).upper())
+        del credential
+    del network
+    script = first_boot(host, wifi)
+    del wifi
+    with ui.status("Preparing and verifying OctoPi…"):
+        selected = portable.prepare(image)
+    ui.review(host, target)
+    approval = (
+        target if ask("Erase this card and install? y/N").lower() == "y" else None
+    )
+    macos.write(selected, target, script, approval)
+    ui.panel(
+        "4 of 4  /  First boot",
+        [
+            ("1", "Insert the ejected card into the powered-off Pi."),
+            ("2", "Connect Ethernet if selected and turn on the Pi."),
+            ("3", f"Allow several minutes for {host}.local to come online."),
+        ],
+    )
+    if ask("Press Enter to wait for OctoPrint, or type skip"):
+        return 0
+    return find(host, 300, True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="spoolup", description="Guided OctoPi installation and local discovery"
+    )
+    parser.add_argument(
+        "--plain", action="store_true", help="Disable styled terminal output"
+    )
+    commands = parser.add_subparsers(dest="action")
+    for name, desc in (
+        ("install", "Guided SD installation (macOS)"),
+        ("check", "Read-only Mac preflight and optional local image verification"),
+        ("verify", "Verify a local image or fetch and verify the pinned image"),
+    ):
+        cmd = commands.add_parser(name, help=desc)
+        cmd.add_argument("--image", type=Path, help="Uncompressed OctoPi .img")
+    ssh = commands.add_parser(
+        "ssh", help="Use this computer’s managed key for an installed Pi"
+    )
+    ssh.add_argument("host", nargs="?")
+    ssh.add_argument("command", nargs=argparse.REMAINDER)
+    discover = commands.add_parser(
+        "find", help="Look for an OctoPrint dashboard without writing a card"
+    )
+    discover.add_argument("host", nargs="?", default="octopi")
+    discover.add_argument("--wait", type=int, default=0, help="Seconds to retry")
+    args = parser.parse_args(argv)
+    ui.configure(args.plain)
+    try:
+        if args.action == "ssh":
+            return access.connect(args.host, args.command)
+        if args.action == "find":
+            return find(args.host, args.wait)
+        if args.action == "check":
+            from . import macos
+
+            macos.engine()
+            print("Imager signature and version verified. Detected", macos.card())
+            if args.image:
+                print("Verified", portable.prepare(args.image))
+            return 0
+        if args.action == "verify":
+            with ui.status("Checking the OctoPi image…"):
+                verified = portable.prepare(args.image)
+            ui.panel(
+                "Verified",
+                [("Image", str(verified)), ("SHA-256", "Matches the pinned release")],
+            )
+            return 0
+        if args.action is None:
+            if not sys.stdin.isatty() or not sys.stdout.isatty():
+                parser.print_help()
+                return 0
+            if ui.console and sys.platform == "darwin":
+                try:
+                    from .wizard import Wizard
+                except ModuleNotFoundError as exc:
+                    if exc.name != "textual":
+                        raise
+                else:
+                    Wizard(preflight, first_boot).run()
+                    return 0
+            return startup()
+        return install(args.image)
+    except (EOFError, KeyboardInterrupt):
+        print(
+            "\nInterrupted. If writing started, verify the card before use.",
+            file=sys.stderr,
+        )
+        return 130
+    except (
+        OSError,
+        ValueError,
+        subprocess.CalledProcessError,
+        zipfile.BadZipFile,
+        getpass.GetPassWarning,
+    ) as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
