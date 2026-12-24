@@ -65,3 +65,7 @@ Run `python -m unittest discover -s tests -p 'test_*.py'` for non-writing CLI te
 ### macOS authorization
 
 The writer opts into [Imager 2.1.0’s authopen fallback](https://github.com/raspberrypi/rpi-imager/blob/v2.1.0/src/mac/file_operations_macos.cpp) for that process only. The goal is one disk approval per installation. Upstream notes a Tahoe compatibility issue with authopen file descriptors. A failure stops installation without a second authorization attempt. Keep verification and ejection enabled. Do not boot a card after a failed write.
+
+## License
+
+SpoolUp is available under the [MIT License](LICENSE).
