@@ -54,17 +54,24 @@ class Card:
         return f"{ascii(self.label)}  {self.size / 1e9:.1f} GB  /dev/{self.name}"
 
 
+class NoSDCard(ValueError):
+    """No Secure Digital media detected."""
+
+
 def card():
     tokens = {
         d.get("BSD Name"): d.get("IORegistryEntryID")
         for d in plist("/usr/sbin/ioreg", "-a", "-r", "-c", "IOMedia", "-d", "1")
     }
     options = []
+    detected = False
     for disk in disks()["AllDisksAndPartitions"]:
         name = disk["DeviceIdentifier"]
         if not re.fullmatch(r"disk[0-9]+", name) or not tokens.get(name):
             continue
         info = plist("/usr/sbin/diskutil", "info", "-plist", name)
+        if info.get("BusProtocol") == "Secure Digital":
+            detected = True
         if (
             info.get("DeviceIdentifier") == name
             and info.get("OSInternalMedia") is False
@@ -90,7 +97,8 @@ def card():
                 )
             )
     if len(options) != 1:
-        raise ValueError(
+        error = ValueError if detected else NoSDCard
+        raise error(
             "Insert exactly one writable SD card (8 GB or larger) in the built-in reader."
         )
     return options[0]
@@ -201,3 +209,23 @@ def discovery_ready():
     )
     active = re.search(r"Network interfaces:[ \t]+[a-z]+\d+", read("--nwi"))
     return bool(mdns and active)
+
+
+def confirm_erase(card, host, network):
+    """Only the local user can approve. Keep the disk description out of JSON."""
+    dialog = """
+    on run argv
+        set response to display dialog (item 1 of argv) with title "SpoolUp" buttons {"Cancel", "Erase & Install"} default button "Cancel" cancel button "Cancel" with icon caution
+        return button returned of response
+    end run
+    """
+    message = (f"Install OctoPi for {host}.local using {network}?\n\n"
+               f"All partitions on this SD card will be erased.\n{card}")
+    result = subprocess.run(
+        ["/usr/bin/osascript", "-e", dialog, message],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    )
+    if result.returncode and "(-128)" in result.stderr:
+        return False
+    result.check_returncode()
+    return result.stdout.strip() == "Erase & Install"

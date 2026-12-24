@@ -31,37 +31,12 @@ def secret(label, confirm=True):
         return first
 
 
-def openssl_path():
-    ssl = next(
-        (
-            p
-            for p in (
-                "/opt/homebrew/opt/openssl@3/bin/openssl",
-                "/usr/local/opt/openssl@3/bin/openssl",
-            )
-            if Path(p).is_file()
-        ),
-        None,
-    )
-    if not ssl:
-        raise ValueError("Install Homebrew OpenSSL 3 for password hashing.")
-    return ssl
-
-
 def password_hash(password):
     if not 12 <= len(password.encode()) <= 128 or any(c in password for c in "\0\r\n"):
         raise ValueError("Use a Pi password of 12–128 bytes.")
-    ssl = openssl_path()
-    result = (
-        subprocess.run(
-            [ssl, "passwd", "-6", "-stdin"],
-            input=password.encode() + b"\n",
-            capture_output=True,
-            check=True,
-        )
-        .stdout.decode()
-        .strip()
-    )
+    from passlib.hash import sha512_crypt
+
+    result = sha512_crypt.using(rounds=5000).hash(password)
     if not re.fullmatch(r"\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}", result):
         raise ValueError("Could not hash the Pi account password.")
     return result
@@ -132,98 +107,64 @@ def first_boot(host, wifi=None):
     return render
 
 
-def find(host, wait, interactive=False):
-    host = portable.address(host)
+def lookup(host, wait):
     deadline = time.monotonic() + wait
-    print(f"Looking for OctoPrint at {host}…", flush=True)
     while True:
         try:
-            with ui.status("Checking the OctoPrint web interface…"):
-                result = portable.inspect(host)
+            result = portable.inspect(host)
             if result:
-                url = f"http://{host}/"
-                print(
-                    result,
-                    url,
-                    "\nConfirm this is your Pi before entering credentials.",
-                )
-                if interactive and ask("Open browser? y/N").lower() == "y":
-                    webbrowser.open(url)
-                return 0
+                return result, None
             why = "No recognized OctoPrint page"
         except socket.gaierror:
             why = "Hostname unavailable"
         except (OSError, http.client.HTTPException):
             why = "Web server unavailable"
         if time.monotonic() >= deadline:
-            print(
-                why
-                + ". Check power and your network. Retry with find and the Pi’s private IP."
-            )
-            return 1
+            return None, why
         time.sleep(min(3, max(0, deadline - time.monotonic())))
+
+
+def find(host, wait, interactive=False):
+    host = portable.address(host)
+    print(f"Looking for OctoPrint at {host}…", flush=True)
+    with ui.status("Checking the OctoPrint web interface…"):
+        result, why = lookup(host, wait)
+    if not result:
+        print(why + ". Check power and your network. Retry with spoolup find followed by the Pi’s private IP.")
+        return 1
+    url = f"http://{host}/"
+    print(result, url, "\nConfirm this is your Pi before entering credentials.")
+    if interactive and ask("Open browser? y/N").lower() == "y":
+        webbrowser.open(url)
+    return 0
 
 
 def preflight():
     from . import macos
 
-    rows = []
-    target = None
-    ready = True
-    for check, label, fallback in (
-        (
-            macos.engine,
-            "Raspberry Pi Imager 2.1.0 verified",
-            "Check Imager 2.1.0 in Applications.",
-        ),
-        (macos.card, "SD card", "Check SD reader access."),
-        (openssl_path, "OpenSSL 3 available", "Check OpenSSL 3."),
-    ):
-        try:
-            result = check()
-            if check is macos.card:
-                target = result
-                label += "  " + str(target)
-            rows.append(("✓", label))
-        except (OSError, ValueError, subprocess.SubprocessError) as err:
-            rows.append(("!", str(err) if isinstance(err, ValueError) else fallback))
-            ready = False
     try:
-        network = macos.discovery_ready()
+        target = macos.card()
+    except macos.NoSDCard as exc:
+        return [("○", str(exc))], None
+    except ValueError as exc:
+        return [("!", str(exc))], None
     except (OSError, subprocess.SubprocessError):
-        network = False
-    rows.append(
-        ("✓", "Bonjour configured on an active network")
-        if network
-        else (
-            "i",
-            "Bonjour unavailable or unconfirmed. You can use a private IP later.",
-        )
-    )
-    return rows, target if ready else None
+        return [("!", "Check SD reader access.")], None
+    return [("✓", f"SD card  {target}")], target
 
 
 def startup():
     if sys.platform != "darwin":
-        return find(ask("Existing Pi hostname or private IPv4", "octopi"), 300, True)
+        print("Card installation requires macOS.", file=sys.stderr)
+        return 1
     while True:
-        with ui.status("Checking Imager, SD card and local discovery…"):
+        with ui.status("Checking the SD card…"):
             rows, target = preflight()
             ready = target is not None
         ui.welcome(rows, ready)
-        while True:
-            action = (
-                input(
-                    "Press Enter to continue: " if ready else "Press Enter to recheck: "
-                )
-                .strip()
-                .lower()
-            )
-            if action == "find":
-                return find(ask("Hostname or private IPv4", "octopi"), 300, True)
-            if not action:
-                break
-            print("Press Enter or type find.")
+        prompt = "Press Enter to continue: " if ready else "Press Enter to recheck: "
+        while input(prompt).strip():
+            print("Press Enter or Ctrl+C to quit.")
         if ready:
             return install(None, target)
 
@@ -234,9 +175,10 @@ def install(image, target=None):
     from . import macos
 
     if target is None:
-        macos.engine()
         target = macos.card()
         print("Detected", target)
+    with ui.status("Preparing and verifying OctoPi…"):
+        selected = portable.prepare(image)
     ui.panel(
         "2 of 4  /  Configure your Pi",
         [
@@ -252,7 +194,7 @@ def install(image, target=None):
         pass
     else:
         raise ValueError(
-            "Hostname already resolves. Choose a different name or use find."
+            "Hostname already resolves. Choose a different name."
         )
     network = macwifi.Network()
     if ask("Use this Mac’s current Wi-Fi with permission? y/N").lower() == "y":
@@ -268,8 +210,7 @@ def install(image, target=None):
     del network
     script = first_boot(host, wifi)
     del wifi
-    with ui.status("Preparing and verifying OctoPi…"):
-        selected = portable.prepare(image)
+    macos.engine()
     ui.review(host, target)
     approval = (
         target if ask("Erase this card and install? y/N").lower() == "y" else None
@@ -288,43 +229,110 @@ def install(image, target=None):
     return find(host, 300, True)
 
 
+class AgentParser(argparse.ArgumentParser):
+    """Avoid echoing invalid arguments (which may contain secrets)."""
+
+    def error(self, message):
+        from .agent import emit
+
+        emit("error", stage="arguments", code="invalid_arguments")
+        self.exit(1)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        prog="spoolup", description="Guided OctoPi installation and local discovery"
+    argv = sys.argv[1:] if argv is None else argv
+    # Bare invocation and installation options share the install parser.
+    install_flags = {"--agent", "--json", "--network", "--hostname", "--country",
+                     "--image", "--card-wait", "--wait"}
+    if not argv or argv[0].partition("=")[0] in install_flags:
+        argv = ["install", *argv]
+    # Unknown first arguments belong to the default agent interface. Ordinary
+    # argparse errors can echo a sensitive argument to stderr.
+    other_modes = {"--wizard", "--fullscreen", "--inline", "--plain",
+                   "check", "verify", "ssh", "find", "status"}
+    machine = argv[0] not in other_modes or "--agent" in argv or "--json" in argv
+    parser_type = AgentParser if machine else argparse.ArgumentParser
+    parser = parser_type(
+        prog="spoolup",
+        description="Run without arguments for Wi-Fi-first OctoPi setup with JSON Lines "
+                    "and local Mac approvals. Use --wizard for guided setup.",
+        epilog="Run spoolup install --help for installation options.",
     )
     parser.add_argument(
         "--plain", action="store_true", help="Disable styled terminal output"
     )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--wizard", "--fullscreen", action="store_true",
+                      help="Open the full-screen macOS wizard")
+    mode.add_argument(
+        "--inline", action="store_true", help="Use scrolling setup prompts"
+    )
     commands = parser.add_subparsers(dest="action")
     for name, desc in (
-        ("install", "Guided SD installation (macOS)"),
+        ("install", "Wi-Fi-first agent installation (default on macOS)"),
         ("check", "Read-only Mac preflight and optional local image verification"),
         ("verify", "Verify a local image or fetch and verify the pinned image"),
     ):
         cmd = commands.add_parser(name, help=desc)
         cmd.add_argument("--image", type=Path, help="Uncompressed OctoPi .img")
+        cmd.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+        if name == "install":
+            cmd.add_argument("--agent", action="store_true", help=argparse.SUPPRESS)
+            cmd.add_argument("--network", choices=("wifi", "ethernet"), help="Agent network (default wifi)")
+            cmd.add_argument("--hostname", help="Agent hostname (default octopi)")
+            cmd.add_argument("--country", help="Two-letter Wi-Fi country for agent setup")
+            cmd.add_argument("--card-wait", type=int, help="Seconds to wait for a card (default 300)")
+            cmd.add_argument("--wait", type=int, help="Seconds to wait for first boot (default 300)")
     ssh = commands.add_parser(
         "ssh", help="Use this computer’s managed key for an installed Pi"
     )
     ssh.add_argument("host", nargs="?")
     ssh.add_argument("command", nargs=argparse.REMAINDER)
     discover = commands.add_parser(
-        "find", help="Look for an OctoPrint dashboard without writing a card"
+        "find", aliases=["status"], help="Look for an OctoPrint dashboard without writing a card"
     )
     discover.add_argument("host", nargs="?", default="octopi")
     discover.add_argument("--wait", type=int, default=0, help="Seconds to retry")
+    discover.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    discover.add_argument("--check-ssh", action="store_true",
+                          help="With --json, check managed SSH access to a previously verified host")
     args = parser.parse_args(argv)
+    if getattr(args, "check_ssh", False) and not args.json:
+        parser.error("--check-ssh requires --json")
+    if args.wizard and args.action is not None:
+        parser.error("Use --wizard without a subcommand")
+    if args.action == "install":
+        if args.inline or args.plain:
+            if args.agent or args.json or any(value is not None for value in (
+                args.network, args.hostname, args.country, args.card_wait, args.wait
+            )):
+                parser.error("Agent options cannot be combined with inline setup")
+        else:
+            args.json = True
+            if args.network == "ethernet" and args.country is not None:
+                parser.error("--country only applies to Wi-Fi")
+            args.network = args.network or "wifi"
+            args.hostname = "octopi" if args.hostname is None else args.hostname
+            args.card_wait = 300 if args.card_wait is None else args.card_wait
+            args.wait = 300 if args.wait is None else args.wait
+    if getattr(args, "json", False):
+        from . import agent
+
+        if getattr(args, "wait", 0) < 0 or getattr(args, "card_wait", 0) < 0:
+            parser.error("Wait times must be nonnegative")
+        return agent.run(args, first_boot, lookup)
     ui.configure(args.plain)
     try:
         if args.action == "ssh":
             return access.connect(args.host, args.command)
-        if args.action == "find":
+        if args.action in ("find", "status"):
             return find(args.host, args.wait)
         if args.action == "check":
             from . import macos
 
+            target = macos.card()
             macos.engine()
-            print("Imager signature and version verified. Detected", macos.card())
+            print("Imager signature and version verified. Detected", target)
             if args.image:
                 print("Verified", portable.prepare(args.image))
             return 0
@@ -340,7 +348,7 @@ def main(argv=None):
             if not sys.stdin.isatty() or not sys.stdout.isatty():
                 parser.print_help()
                 return 0
-            if ui.console and sys.platform == "darwin":
+            if args.wizard and ui.console and sys.platform == "darwin":
                 try:
                     from .wizard import Wizard
                 except ModuleNotFoundError as exc:

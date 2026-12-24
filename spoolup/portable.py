@@ -43,8 +43,9 @@ def prepare(path=None, notify=print):
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / NAME
     if target.exists():
+        notify("Preparing OctoPi…")
         return verify(target)
-    notify("Downloading OctoPi (1.37 GB). Allow 5.1 GB for download and extraction.")
+    notify("Downloading OctoPi…")
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         archive = Path(tmp) / "octopi.zip"
         with (
@@ -52,6 +53,7 @@ def prepare(path=None, notify=print):
             archive.open("wb") as out,
         ):
             shutil.copyfileobj(response, out)
+        notify("Preparing OctoPi…")
         with zipfile.ZipFile(verify(archive, ZIP_HASH)) as z:
             raw = Path(tmp) / NAME
             with z.open(NAME) as f, raw.open("xb") as out:

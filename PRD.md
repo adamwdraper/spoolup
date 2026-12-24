@@ -1,13 +1,20 @@
 # SpoolUp · CLI prototype
 
-**Goal** — One terminal command guides a maker from a blank card to the OctoPrint wizard. Users with an existing Pi can go straight to discovery.
+**Goal** — One terminal command guides a maker from a blank card to the OctoPrint wizard. Users with an existing Pi can run `spoolup find` separately.
 
 ## Interface
 
-- Check Imager, card identity, password tooling and Bonjour automatically. Run checks behind the welcome screen. Offer Get Started with an existing-installation shortcut and reusable check, verify, install and find subcommands. Use Textual for the seven interactive screens and Rich for line-mode summaries and progress. Keep plain output available without a graphical session. An agent can launch the same wizard.
+- Check only the SD card after Get Started. If missing, watch for insertion automatically until a card appears or the user leaves the screen. Automatically prepare and verify OctoPi when a valid card appears. Show download progress only when needed and keep checksum checks within preparation. Show the destination at erase review. Skip Bonjour and system password tool checks. Install password hashing support with SpoolUp. Validate signed Imager before erase review and again at write time. Offer Enter to continue and keep separate check, verify, install and find subcommands. Offer the full-screen Textual wizard via `--wizard` on macOS. Offer scrolling Rich prompts via `--inline`. Keep plain output available without a graphical session. An agent can launch the same wizard.
 - Share image validation and discovery across platforms. Separate hardware detection, authorization and imaging by operating system. Support physical writes on macOS first. Reject unsupported hosts before requesting credentials.
-- Ask for network details only. Default the hostname and Wi-Fi region. Offer permission-based import of the current network on macOS and fall back to manual entry. Generate a per-host SSH identity on the installation Mac after approval. Keep the private key outside the repository and expose a local SSH command with no username or password prompts. Show the exact card and require one explicit Erase & Install action for every attempt with Back focused by default. Revalidate the media identity immediately before invoking signed Imager. Never bypass native protections.
+- Ask for network details only. Default the hostname and Wi-Fi region. Make Use Current Wi-Fi the primary action on macOS. Request access only on selection and advance to review on success. For the confirmed network, check the system Keychain first and use the user Keychain only on item-not-found. Stop on denial or cancellation. Offer Customize Setup below it for manual settings and Ethernet. Focus the missing field on import failure. Generate a per-host SSH identity on the installation Mac after approval. Keep the private key outside the repository and expose a local SSH command with no username or password prompts. Show the exact card and require one explicit Erase & Install action for every attempt with Back focused by default. Revalidate the media identity immediately before invoking signed Imager. Never bypass native protections.
 - Confirm verification and ejection before transfer. Wait for the selected hostname or private IP. Offer browser handoff and retry without rewriting. Success means the user sees the wizard on the intended Pi.
+
+## Agent interface
+
+- Default to agent setup for `spoolup` and `spoolup install` regardless of terminal attachment. Retain `install --agent` as a compatibility alias. Provide Wi-Fi import by default, explicit Ethernet, hostname and country overrides, and bounded card and discovery waits. Never read credentials or disk approval from stdin. Stop if Wi-Fi import fails.
+- Emit JSON Lines on stdout. Separate waiting and progress from completion, cancellation, intervention and failure. Keep Wi-Fi names, credentials, card labels, local paths and scripts out of events. Provide single-object JSON for check, verify, find and status.
+- Show local, exact-card approval with Cancel focused. Reuse image checks, signed Imager, media revalidation, deferred SSH provisioning, write verification and ejection. Never retry a write automatically. HTTP recognition does not authenticate a Pi. Optional SSH checks require a managed profile and a trusted host key.
+- Test redirected output, missing or changed media, denied permissions, cancellation, unknown write outcomes and delayed first boot. Verify native dialogs, Wi-Fi import, Ethernet, physical ejection and boot on hardware before release.
 
 ## Boundaries and release checks
 
