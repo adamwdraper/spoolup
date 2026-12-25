@@ -1,6 +1,6 @@
 # Developing SpoolUp
 
-Read the [PRD](../PRD.md) for scope and release checks. Use [agent evaluations](agent-evaluations.md) for conversational regressions.
+Read the [MCP PRD](../PRD-MCP.md) for the next release and the [onboarding guide](onboarding.md) for existing behavior. Use [agent evaluations](agent-evaluations.md) for conversational regressions.
 
 ## Start a coding session
 
@@ -12,7 +12,7 @@ Read the [PRD](../PRD.md) for scope and release checks. Use [agent evaluations](
 
 ## Product and architecture
 
-Keep the Pi dedicated to printer control. OctoPrint owns accounts, profiles and jobs. CAD, slicing, MCP and AI orchestration are separate projects. Keep the CLI stateless. `report.py` carries evidence only during a single command. `provision.py` continues a verified installation using existing setup functions.
+Keep the Pi dedicated to printer control. OctoPrint owns accounts, profiles and jobs. The [local MCP server](mcp.md) shares setup and transport code with the CLI. CAD, slicing and AI orchestration stay with external tools and the agent. Keep the CLI stateless. `report.py` carries evidence only during a single command. `provision.py` continues a verified installation using existing setup functions.
 
 - `spoolup/__main__.py` dispatches commands and prepares first boot. `wizard.py` owns the Textual screens. `ui.py` handles Rich and plain output.
 - Use `./setup` directly for onboarding. It checks installation dependencies before approvals. After standalone installation, follow `onboard` directly. Reserve `inspect` for interrupted or uncertain setups. For custom profiles, use `--profile -` for reviewed JSON only. Never pipe credentials or approvals.
@@ -28,7 +28,7 @@ Keep the Pi dedicated to printer control. OctoPrint owns accounts, profiles and 
 - Launch interactive setup in a visible terminal when requested. Users enter secrets locally and approve each exact disk themselves. Never automate approval, pipe answers, run the whole installer as root or use raw disk writes.
 - Keep Back focused on the erase screen. Preserve image checksum checks, media identity revalidation, native authorization, write verification and safe ejection. Stop on uncertain results. Never reflash automatically. Retry discovery or use a private IP when first boot takes time.
 - Keep private keys on the installation computer. Never log or publish Wi-Fi details, derived keys, credentials, first-boot scripts, personal paths, screenshots with private data or device dumps. Use synthetic test fixtures. Check staged changes for secrets even when files are ignored.
-- Treat SSH as administrative access. Discovery over HTTP alone cannot prove identity. Use only the documented onboarding commands for requested account creation with native user approval. Never automate approvals, printer connections or physical printing.
+- Treat SSH as administrative access. Discovery over HTTP alone cannot prove identity. Use only the documented onboarding commands for requested account creation with native user approval. Never automate native approvals. Keep physical printing out of provisioning, onboarding and development tests. The [MCP PRD](../PRD-MCP.md) defines user-directed job control through MCP.
 
 ## Development and verification
 
@@ -42,6 +42,40 @@ git diff --check
 ```
 
 Reuse an existing environment when available. Run `./setup --wizard` for a visual preview and stop before disk approval. Test both standard and compact terminal sizes. Use Textual pilot tests and mocks for media writes, network access and credentials. Check that UI tests actually ran when Textual is optional. A mocked write does not establish that a real card boots.
+
+### MCP and Apps checks
+
+Use Python 3.10+ and the checkout environment. Run the following from the repository root. Browser packages are test-only. The optional Node bundle exercises the published AppBridge against the same resources and synthetic tool handlers used in the tests.
+
+```sh
+.venv/bin/python -m pip install -e '.[mcp,test]' playwright
+.venv/bin/python -m playwright install chromium --only-shell
+mkdir -p .venv/bridge
+(
+  cd .venv/bridge
+  npm install --prefix . --ignore-scripts --no-audit --no-fund @modelcontextprotocol/ext-apps@2.2.0 esbuild
+  echo 'import {AppBridge,PostMessageTransport} from "@modelcontextprotocol/ext-apps/app-bridge";window.AppBridge=AppBridge;window.Transport=PostMessageTransport;' >host.js
+  node_modules/.bin/esbuild host.js --bundle --outfile=bundle.js
+)
+.venv/bin/python -m unittest discover -s tests
+git diff --check
+```
+
+Verify that no tests were skipped. The suite uses synthetic events over a Unix socket, concurrent publication in a temporary folder and mock printer calls. The CLI and wizard stay independent of MCP dependencies. The [compatibility table](mcp.md#compatibility-and-test-record) distinguishes the official Apps bridge from a desktop client.
+
+For a registration smoke test, use an isolated home with temporary `CODEX_HOME` and `CLAUDE_CONFIG_DIR` directories. Follow the [native registration guide](mcp.md#install-with-the-current-harness). Check the absolute executable, inspect tools and resources, then unregister the test entry. Keep the user's real settings unchanged.
+
+The stdio dispatcher lives in `spoolup/mcp/server.py`. Setup consumes structured events through a context-local sink. The runtime owns host sessions, operation handles and per-host lock files. The fixed SSH publisher stages only a validated slice. OctoPrint owns selection, printing, analysis and events. Only registered tools may be dispatched. Never add shell or arbitrary URL parameters to the agent interface.
+
+### Setup release checks
+
+Use the [onboarding guide](onboarding.md) as the reference for existing behavior. Record simulated checks separately from authorized hardware runs.
+
+- Test portable discovery and image verification on macOS, Windows and Linux with redirected output, missing dependencies, timeouts, unrelated web servers and hostname collisions.
+- Exercise cancellation, denied permissions, changed media, interrupted writes and unconfirmed ejection. Check that uncertain operations never replay automatically.
+- On authorized test hardware, verify the Mac dialogs, signed Imager, physical ejection and two first boots, one on Wi-Fi and one on Ethernet. Check key-only SSH, first pairing, changed identity rejection and credential cleanup.
+- Check Keychain persistence, cancelled authentication, interrupted account creation, changed credentials, unexpected wizard requirements, browser access and repeat onboarding.
+- Verify USB changes, busy printers, delayed readings and connection timeouts with fixtures. On an authorized idle printer, verify the selected port, profile, fresh temperatures and Pi health without starting a print.
 
 ### Repeat a first-time setup test
 

@@ -1,5 +1,7 @@
 # Troubleshooting
 
+For MCP registration, transfer, event, camera and session issues, see [MCP troubleshooting](mcp.md#troubleshooting).
+
 ## Recovery decisions
 
 Read the terminal event before choosing a next step. If the stream ends unexpectedly, treat any unconfirmed write, account change or connection request as uncertain.

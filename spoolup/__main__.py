@@ -187,7 +187,7 @@ def prepare_dependencies(bootstrap, interactive):
 
 
 def main(argv=None, *, bootstrap=None):
-    from . import interface, printer
+    from . import interface
 
     argv = list(sys.argv[1:] if argv is None else argv)
     legacy_json = argv[:1] == ["--json"]
@@ -200,6 +200,16 @@ def main(argv=None, *, bootstrap=None):
     # argparse errors can echo a sensitive argument to stderr.
     other_modes = {"--wizard", "--fullscreen", "check", "verify", "ssh", "find"}
     machine = argv[0] not in other_modes or bool(set(argv) & {"--agent", "--json", "--jsonl", "--schema"})
+    parser, onboarding = command_parser(machine)
+    if interface.discovery(parser, argv):
+        return 0
+    args = parser.parse_args(argv)
+    return execute(args, parser, onboarding, bootstrap, legacy_json)
+
+
+def command_parser(machine=True):
+    from . import interface, printer
+
     parser_type = AgentParser if machine else argparse.ArgumentParser
     parser = parser_type(
         prog="spoolup", allow_abbrev=False,
@@ -258,9 +268,11 @@ def main(argv=None, *, bootstrap=None):
             options.add_argument("--authenticated", action="store_true",
                                  help="Use Mac approval to inspect profile and connection")
     interface.formats(parser)
-    if interface.discovery(parser, argv):
-        return 0
-    args = parser.parse_args(argv)
+    return parser, onboarding
+
+
+def execute(args, parser, onboarding, bootstrap=None, legacy_json=False):
+    from . import interface
     operation = args.action or "interactive"
     if args.action == "printer":
         operation += "." + args.operation

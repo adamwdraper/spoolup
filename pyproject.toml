@@ -11,11 +11,17 @@ requires-python = ">=3.9"
 dependencies = ["passlib==1.7.4", "rich>=13.9,<16", "textual>=8.2,<9"]
 description = "Interactive OctoPi setup and local discovery"
 
+[project.optional-dependencies]
+mcp = ["jsonschema>=4.23,<5", "Pillow>=11", "websockets>=15,<17"]
+test = ["mcp>=1.26,<2"]
+
 [project.scripts]
+spoolup-mcp = "spoolup.mcp.server:main"
 spoolup = "spoolup.__main__:main"
 
 [tool.setuptools]
-packages = ["spoolup"]
+packages = ["spoolup", "spoolup.mcp"]
 
 [tool.setuptools.package-data]
+"spoolup.mcp" = ["*.html", "*.js"]
 spoolup = ["WiFi.m", "Account.m"]

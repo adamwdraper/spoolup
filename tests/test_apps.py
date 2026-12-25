@@ -1,0 +1,252 @@
+"""Exercise the shipped resources over postMessage, without client settings or hardware."""
+
+import unittest
+from datetime import datetime, timezone
+
+try:
+    from playwright.sync_api import sync_playwright
+
+    from spoolup.mcp.views import resource
+except ImportError:
+    raise unittest.SkipTest("install Playwright and the MCP extra")
+
+HOST = """
+<html><body><iframe style="width:320px;height:850px"></iframe><script>
+const frame=document.querySelector('iframe')
+const calls=[]
+let hidden=false,fail=false,state='printing',phase='sending',result,done=false
+function push(msg){frame.contentWindow.postMessage({jsonrpc:'2.0',...msg},'*')}
+function job(){return {host:'demo',access_id:'aaaaaaaa',events_connected:true,temperature_status:'observed',
+ job:{state,job_id:'bbbbbbbb',selected_file:'<img onerror=alert(1)>',remaining_seconds:0,completion_percent:30},
+ temperatures_c:{bed:{actual:calls.length,target:50}},sample_time:new Date().toISOString(),
+ terminal:done?{terminal:'completed',evidence:'PrintDone',path:'slice.gcode'}:null}}
+window.onmessage=e=>{
+ const {id,method,params}=e.data
+ if(method==='ui/initialize')push({id,result:{protocolVersion:'2026-01-26',hostCapabilities:{}}})
+ if(method==='ui/notifications/initialized')push({method:'ui/notifications/tool-result',params:{structuredContent:result}})
+ if(method==='tools/call'){
+  const {name}=params
+  calls.push([name,Date.now()])
+  const r=job()
+  if(window.delay && name==="monitor_print")return
+  if(window.expire)r.error={code:"access_expired"}
+  let meta={}
+  if(name==='get_camera'){
+   if(fail)r.error={code:'disconnected'}
+   r.captured_at=new Date().toISOString()
+   meta.snapshot='AA=='
+  }
+  if(name==='operation_status')Object.assign(r,{sent:calls.length,total:10,phase,received:phase!=='sending',verified:phase==='verified'})
+  if(name==='start_print')r.observed=true
+  push({id,result:{structuredContent:r,_meta:meta,isError:!!r.error}})
+ }
+}
+</script></body></html>
+"""
+
+
+class Apps(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.p = sync_playwright().start()
+        cls.browser = cls.p.chromium.launch()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.p.stop()
+
+    def open(self, name, data):
+        p = self.browser.new_page()
+        self.addCleanup(p.close)
+        errors = []
+        p.on("pageerror", lambda e: errors.append(str(e)))
+        self.addCleanup(self.assertEqual, errors, [])
+        p.clock.install(time=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        p.clock.pause_at(datetime(2026, 1, 1, 0, 0, 2, tzinfo=timezone.utc))
+        p.set_content(HOST)
+        p.evaluate(
+            "([html,d])=>{result={...job(),...d};frame.srcdoc=html}",
+            [resource("ui://spoolup/" + name)["text"], data],
+        )
+        f = p.frames[1]
+        f.wait_for_selector("h1", timeout=3000)
+        self.page = p
+        self.f = f
+        self.advance(0)
+        self.assertTrue(f.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+
+    def advance(self, ms):
+        self.page.clock.run_for(ms)
+        self.page.wait_for_timeout(30)
+
+    def times(self, name):
+        return self.page.evaluate("name=>calls.filter(c=>c[0]===name).map(x=>x[1])", name)
+
+    def test_transfer(self):
+        self.open("transfer", {"operation_id": "cccccccc", "phase": "queued"})
+        for _ in range(3):
+            self.advance(800)
+        times = self.times("operation_status")
+        self.assertGreaterEqual(len(times), 4)
+        self.assertLessEqual(max(b - a for a, b in zip(times, times[1:])), 1000)
+        for phase in ("verifying", "verified"):
+            self.page.evaluate("s=>phase=s", phase)
+            self.advance(800)
+        self.f.evaluate(
+            "document.querySelector('#start').click();document.querySelector('#start').click()"
+        )
+        self.advance(1800)
+        self.assertEqual(len(self.times("start_print")), 1)
+        self.assertEqual(len(self.times("operation_status")), 6)
+
+    def test_preview(self):
+        self.open(
+            "preview",
+            {
+                "layers": [{"number": i, "paths": [[[0, 0, 0], [2, 4, 0]]]} for i in [1, 2]],
+                "profile": {"volume": {"width": 200, "height": 180, "depth": 200}},
+                "revision": "abc",
+            },
+        )
+        self.f.locator("#layer").press("ArrowRight")
+        self.assertEqual(self.f.inner_text("#index"), "2")
+        self.f.locator("#angle").press("ArrowRight")
+        self.assertEqual(self.f.locator("#angle").input_value(), "25")
+
+    def test_terminal(self):
+        self.open("monitor", {})
+        self.page.evaluate("done=true")
+        self.advance(5000)
+        self.assertEqual(self.f.inner_text("#state"), "completed")
+        self.advance(15000)
+        self.assertEqual(len(self.times("monitor_print")), 2)
+
+    def test_stale_and_expiry(self):
+        self.open("monitor", {})
+        self.page.evaluate("window.delay=true")
+        self.advance(10000)
+        self.assertIn("Stale", self.f.inner_text("#status"))
+        self.assertTrue(self.f.locator("#pause").is_disabled())
+        self.assertEqual(len(self.times("monitor_print")), 2)
+        self.page.evaluate("window.delay=false;window.expire=true")
+        self.advance(7500)
+        self.advance(1000)
+        self.assertIn("sign in", self.f.inner_text("#status"))
+        count = len(self.times("monitor_print"))
+        self.advance(20000)
+        self.assertEqual(len(self.times("monitor_print")), count)
+
+    def test_monitor(self):
+        self.open("monitor", {})
+        self.f.evaluate("document.querySelector('#camera').click()")
+        self.advance(0)
+        self.page.evaluate("state='paused';fail=true")
+        for _ in range(2):
+            self.advance(5000)
+        self.assertEqual(self.f.inner_text("#state"), "paused")
+        self.assertIn("disconnected", self.f.inner_text("#camstatus"))
+        for key in ("monitor_print", "get_camera"):
+            t = self.times(key)
+            self.assertEqual([b - a for a, b in zip(t, t[1:])], [5000, 5000])
+        self.page.evaluate("fail=false")
+        self.advance(5000)
+        self.assertEqual(self.f.inner_text("#camstatus"), "Snapshot")
+        self.f.evaluate(
+            "Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'))"
+        )
+        self.advance(11000)
+        self.assertEqual(len(self.times("monitor_print")), 4)
+        self.f.evaluate(
+            "delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))"
+        )
+        self.advance(0)
+        self.assertEqual(len(self.times("monitor_print")), 5)
+        self.page.evaluate("push({id:55,method:'ui/resource-teardown'})")
+        self.advance(15000)
+        self.assertEqual(len(self.times("monitor_print")), 5)
+        self.assertEqual(len(self.times("get_camera")), 5)
+
+    def test_official_bridge(self):
+        from pathlib import Path
+
+        from test_trophy import Trophy
+
+        from spoolup.mcp.server import tool_result
+
+        bundle = Path(".venv/bridge/bundle.js")
+        if not bundle.is_file():
+            self.skipTest("optional official AppBridge bundle, see docs/development.md")
+        fixture = Trophy()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+
+        def dispatch(params):
+            assert params["name"] in {
+                "operation_status",
+                "start_print",
+                "monitor_print",
+                "get_job",
+                "get_camera",
+                "control_print",
+            }
+            return tool_result(fixture.r.call(params["name"], params["arguments"]))
+
+        def show(view, response):
+            page = self.browser.new_page()
+            self.addCleanup(page.close)
+            page.set_default_timeout(5000)
+            page.set_content(
+                '<iframe sandbox="allow-scripts" style="width:420px;height:900px"></iframe>'
+            )
+            page.expose_function("tool", dispatch)
+            page.add_script_tag(path=str(bundle))
+            page.evaluate(
+                """async ([html,result])=>{
+              const frame=document.querySelector('iframe')
+              const w=frame.contentWindow
+              const b=window.bridge=new AppBridge(null,{name:"Synthetic",version:"1.0.0"},{serverTools:{}})
+              b.oncalltool=p=>window.tool(p)
+              b.oninitialized=async()=>{await b.sendToolInput({arguments:{}});await b.sendToolResult(result)}
+              await b.connect(new Transport(w,w))
+              frame.srcdoc=html
+            }""",
+                [resource("ui://spoolup/" + view)["text"], tool_result(response)],
+            )
+            f = page.frames[1]
+            f.wait_for_selector("h1")
+            return page, f
+
+        preview = fixture.call(
+            "preview_print",
+            file=str(fixture.slice),
+            estimates=[{"label": "Four inches", "grams": 22.2}],
+        )
+        p, f = show("preview", preview)
+        self.assertIn("22.2", f.inner_text("#compare"))
+        p.evaluate("bridge.teardownResource({})")
+        transfer = fixture.call(
+            "upload_file", file=str(fixture.slice), request_id="synthetic-transfer"
+        )
+        p, f = show("transfer", transfer)
+        f.locator("#start").click()
+        f.get_by_text("Printing ·", exact=False).wait_for()
+        p.evaluate("bridge.teardownResource({})")
+        status = fixture.call("operation_status", operation_id=transfer["operation_id"])
+        duplicate = fixture.call(
+            "start_print",
+            path=status["path"],
+            revision=status["revision"],
+            request_id=status["start_request_id"],
+        )
+        self.assertEqual(duplicate["error"]["code"], "duplicate_request")
+        p, f = show("monitor", fixture.call("get_job"))
+        f.locator("#camera").click()
+        f.locator("#photo").wait_for()
+        self.assertTrue(
+            f.eval_on_selector("#photo", "e=>e.src.startsWith('data:image/jpeg;base64,')")
+        )
+        f.locator("#pause").click()
+        f.get_by_text("Transition observed").wait_for()
+        self.assertEqual(fixture.api.state, "Paused")
+        p.evaluate("bridge.teardownResource({})")
