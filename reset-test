@@ -1,0 +1,4 @@
+#!/bin/sh
+# Use system Python so the checkout's virtual environment can be removed.
+cd "$(dirname "$0")" || exit 1
+exec /usr/bin/env python3 -B -m spoolup.reset_test "$@"

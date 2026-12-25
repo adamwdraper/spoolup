@@ -97,6 +97,13 @@ class Tests(unittest.TestCase):
     @patch("spoolup.macos.card", return_value=macos.Card("disk9", "SD", 10, 88))
     @patch("spoolup.macos.subprocess.Popen")
     def test_mock_engine(self, popen, card, *unused):
+        def broken_script():
+            raise ValueError("private-path")
+        with self.assertRaises(macos.WriteFailure) as failure:
+            macos.write("image", card.return_value, broken_script, card.return_value)
+        self.assertEqual(failure.exception.code, "prepare_first_boot")
+        self.assertNotIn("private-path", str(failure.exception))
+        popen.assert_not_called()
         p = popen.return_value.__enter__.return_value
         p.stdout = ["Writing: [->] 20 %", "Verifying: [---] 100 %"]
         p.returncode = 0
@@ -135,7 +142,7 @@ class Tests(unittest.TestCase):
     def test_secret_handling(self, _, provision):
         render = first_boot("octopi", ("IEEE", "password", "US"))
         provision.assert_not_called()
-        result = render()
+        result = render().script
         self.assertIn(
             "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e", result
         )

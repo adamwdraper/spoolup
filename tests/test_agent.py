@@ -64,6 +64,8 @@ class AgentTests(unittest.TestCase):
         events = self.cli("--network", "ethernet", "--hostname", "studio", "--wait", "0")
         self.network.assert_not_called()
         self.assertEqual(events[-1]["url"], "http://studio.local/")
+        self.assertEqual(events[-1]["next_action"], "onboard")
+        self.assertIn("--hostname studio", events[-1]["guidance"])
 
     def test_wifi_default_and_progress(self):
         def write(image, target, script, approval, report):
@@ -116,6 +118,17 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.install(expected=2)[-1]["status"], "cancelled")
         self.write.assert_not_called()
         self.provision.assert_not_called()
+
+    def test_safe_writer_diagnostics(self):
+        for code, status in [("prepare_first_boot", None), ("authorization_failed", 1),
+                             ("completion_missing", 0), ("ejection_unconfirmed", None)]:
+            self.write.side_effect = macos.WriteFailure(code, status)
+            event = self.install(expected=1)[-1]
+            self.assertEqual(event["code"], code)
+            self.assertEqual(event.get("imager_exit_status"), status)
+            self.assertEqual(event["guidance"], macos.WRITE_MESSAGES[code])
+            self.write.assert_called_once()
+            self.write.reset_mock()
 
     def test_write_uncertain_no_retry(self):
         self.write.side_effect = ValueError("private-path")

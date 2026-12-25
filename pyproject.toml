@@ -18,4 +18,4 @@ spoolup = "spoolup.__main__:main"
 packages = ["spoolup"]
 
 [tool.setuptools.package-data]
-spoolup = ["WiFi.m"]
+spoolup = ["WiFi.m", "Account.m"]

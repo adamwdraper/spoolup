@@ -288,4 +288,4 @@ class WizardTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch("spoolup.__main__.password_hash", return_value="fixture"),
         ):
-            self.assertIn("a" * 64, first_boot("octopi", ("Garden", key, "US"))())
+            self.assertIn("a" * 64, first_boot("octopi", ("Garden", key, "US"))().script)
