@@ -140,19 +140,30 @@ def run(args):
             dialog(host, "show")
             agent.emit("complete", login_shown_locally=True)
             return 0
+        url = f"http://{host}.local/"
         if args.action == "open":
-            with tunnel(host, browser=True) as address:
+            if not args.tunnel:
+                subprocess.run(["/usr/bin/open", url], check=True, capture_output=True)
+                agent.emit("complete", url=url, identity_verified=False, encrypted=False,
+                           guidance="Use this HTTP address only on a trusted network. "
+                                    "For encrypted access use spoolup open --tunnel.")
+                return 0
+            with tunnel(host, browser=True) as (address, ssh):
                 subprocess.run(["/usr/bin/open", "http://" + address + "/"], check=True,
                                capture_output=True)
-                agent.emit("waiting", action="close_browser_tunnel",
-                           guidance="Leave this running while using OctoPrint. Close the Mac dialog when done.")
-                dialog(host, "close")
+                agent.emit("waiting", action="using_tunnel",
+                           guidance="Keep this process running while browsing. Interrupt to close the tunnel.")
+                try:
+                    if ssh.wait():
+                        raise Intervention("connection_closed", "The secure browser connection ended.")
+                except KeyboardInterrupt:
+                    pass
             agent.emit("complete", tunnel_closed=True)
             return 0
         inspect = args.action == "inspect"
         if not inspect:
             agent.emit("progress", stage="verifying_device",
-                       guidance="If prompted, compare the SSH fingerprint with a trusted source on the Pi.")
+                       guidance="Checking that this is the Pi prepared by this Mac.")
         with tunnel(host, askpass=None if inspect else helper()) as endpoint:
             api = Session(endpoint)
             report = dict(identity_verified=True)
@@ -190,7 +201,9 @@ def run(args):
             configure(api, host, create)
             agent.emit("complete", identity_verified=True, first_run=False,
                        octoprint_configured=True, credentials="macos_keychain",
-                       printer_setup="deferred", next_action="open")
+                       printer_setup="deferred", next_action="open", username="admin", url=url,
+                       guidance="Tell the user their OctoPrint username is admin. Open the .local address "
+                                "on a trusted network. The password is saved in Mac Keychain.")
             return 0
     except Intervention as exc:
         return agent.required(exc.args[0], guidance=exc.args[1])

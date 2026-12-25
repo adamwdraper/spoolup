@@ -93,7 +93,10 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(self.api.writes, [])
 
     def test_first_run_and_idempotence(self):
-        self.assertTrue(self.cli("onboard")["octoprint_configured"])
+        result = self.cli("onboard")
+        self.assertTrue(result["octoprint_configured"])
+        self.assertEqual(result["username"], "admin")
+        self.assertEqual(result["url"], "http://octopi.local/")
         self.assertEqual(self.api.settings, {
             "server": {"onlineCheck": {"enabled": True}, "pluginBlocklist": {"enabled": True}},
             "plugins": {"tracking": {"enabled": False}}})
@@ -146,6 +149,25 @@ class OnboardingTests(unittest.TestCase):
         self.assertTrue(self.api.fresh)
         self.assertFalse(self.api.logged_in)
 
+    def test_named_browser_without_dialog(self):
+        with patch("subprocess.run") as launch:
+            for host in ("octopi", "studio"):
+                result = self.cli("open", "--hostname", host)
+                self.assertEqual(launch.call_args.args[0], ["/usr/bin/open", f"http://{host}.local/"])
+                self.assertFalse(result["encrypted"])
+                self.assertFalse(result["identity_verified"])
+        self.tunnel.assert_not_called()
+        self.dialog.assert_not_called()
+
+    def test_explicit_browser_tunnel(self):
+        ssh = MagicMock()
+        ssh.wait.side_effect = KeyboardInterrupt
+        self.tunnel.side_effect = lambda *a, **kw: contextlib.nullcontext(("127.0.0.1:54321", ssh))
+        with patch("subprocess.run") as launch:
+            self.assertTrue(self.cli("open", "--tunnel")["tunnel_closed"])
+            self.assertEqual(launch.call_args.args[0][-1], "http://127.0.0.1:54321/")
+        self.dialog.assert_not_called()
+
     def test_credentials_local_only(self):
         self.cli("credentials")
         self.dialog.assert_called_once_with("octopi", "show")
@@ -181,7 +203,7 @@ class TransportTests(unittest.TestCase):
         process = MagicMock()
         process.poll.return_value = 255
         process.stderr.read.return_value = b"REMOTE HOST IDENTIFICATION HAS CHANGED! fixture-private"
-        with patch("spoolup.access.checked_profile", return_value="fixture"), \
+        with patch("spoolup.pairing.options", return_value=[]), patch("spoolup.access.checked_profile", return_value="fixture"), \
                 patch("subprocess.Popen") as launch:
             launch.return_value.__enter__.return_value = process
             with self.assertRaises(transport.Intervention) as raised:

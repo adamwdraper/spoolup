@@ -134,7 +134,9 @@ def connect(host, command):
             )
         host = profiles[0]
     profile = checked_profile(host)
-    return subprocess.call(["/usr/bin/ssh", "-F", str(profile), host, *command])
+    from .pairing import options
+
+    return subprocess.call(["/usr/bin/ssh", "-F", str(profile), *options(host), host, *command])
 
 
 def checked_profile(host):
@@ -152,9 +154,11 @@ def checked_profile(host):
 def check_ssh(host):
     """Only run a no-op on a managed Pi with a previously trusted host key."""
     profile = checked_profile(host)
+    from .pairing import options
+
     result = subprocess.run(
         [
-            "/usr/bin/ssh", "-F", str(profile),
+            "/usr/bin/ssh", "-F", str(profile), *options(host),
             "-o", "StrictHostKeyChecking=yes",
             "-o", "BatchMode=yes",
             "-o", "UpdateHostKeys=no",

@@ -28,12 +28,6 @@ static BOOL authenticate(NSString *host) {
 }
 
 static int account(NSString *operation, NSString *host) {
-    if ([operation isEqual:@"close"]) {
-        NSAlert *alert = panel(@"OctoPrint is open", @"Keep this window open while browsing. Close the browser tab before ending the secure connection.");
-        [alert addButtonWithTitle:@"End Connection"];
-        [alert runModal];
-        return 0;
-    }
     BOOL show = [operation isEqual:@"show"];
     BOOL create = [operation isEqual:@"create"];
     const char *fdText = getenv("SPOOLUP_FD");
@@ -61,12 +55,15 @@ static int account(NSString *operation, NSString *host) {
     }
     NSString *action = !create ? @"Resume with the saved admin login." :
         (data ? @"Use the saved admin password for this new account." :
-                @"Save a new admin login in Keychain. Leave both fields blank for a generated password.");
+                @"Choose a password or leave both fields blank to generate one. Your login will be saved in Keychain.");
     NSAlert *alert = panel([@"Set up OctoPrint on " stringByAppendingString:host],
         [action stringByAppendingString:@"\n\nFor unanswered choices, enable internet checks and the plugin blocklist, and turn off usage tracking. Finish setup without restoring a backup. Leave updates, camera and printer setup for later.\n\nNever leave a print unattended. Never expose OctoPrint directly to the internet or forward ports to it. OctoPrint relies on community support (octoprint.org/support-octoprint)."]);
     NSStackView *stack = [NSStackView new];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
+    NSTextField *username = [NSTextField labelWithString:@"OctoPrint username    admin"];
+    username.font = [NSFont boldSystemFontOfSize:14];
+    [stack addArrangedSubview:username];
     NSSecureTextField *first = [NSSecureTextField new], *second = [NSSecureTextField new];
     if (!data) {
         first.placeholderString = @"Optional password (12+ characters)";

@@ -11,7 +11,7 @@ import time
 from http.cookies import SimpleCookie
 from pathlib import Path
 
-from . import access
+from . import access, pairing
 
 
 class Intervention(Exception):
@@ -24,6 +24,15 @@ def tunnel(host, *, askpass=None, browser=False):
         profile = access.checked_profile(host)
     except (ValueError, OSError):
         raise Intervention("missing_profile", "Use the installation Mac and the original Pi hostname.")
+    try:
+        pinned = pairing.options(host, allow_pairing=bool(askpass))
+    except pairing.PairingError:
+        if not askpass:
+            raise Intervention("pair_pi", "Run onboard to check the new Pi against the prepared card.")
+        raise Intervention("pairing_failed", "Could not match this Pi to the prepared card. "
+                           "Check the hostname and existing trust records. Do not accept an unknown key.")
+    if pinned:
+        askpass = None
     with tempfile.TemporaryDirectory(dir="/tmp") as temp:
         endpoint = str(Path(temp) / "api")
         if browser:
@@ -34,7 +43,7 @@ def tunnel(host, *, askpass=None, browser=False):
         if askpass:
             env.update(SSH_ASKPASS=str(askpass), SSH_ASKPASS_REQUIRE="force", DISPLAY="local")
         command = [
-            "/usr/bin/ssh", "-F", str(profile), "-N", "-T",
+            "/usr/bin/ssh", "-F", str(profile), *pinned, "-N", "-T",
             "-o", "ExitOnForwardFailure=yes", "-o", "UpdateHostKeys=no",
             "-o", "ConnectTimeout=8", "-o", "IdentityAgent=none",
             "-o", "StrictHostKeyChecking=" + ("ask" if askpass else "yes"),
@@ -71,7 +80,7 @@ def tunnel(host, *, askpass=None, browser=False):
                         raise Intervention("check_connection", "Check Pi power, network and hostname, then inspect again.")
                     raise Intervention("verify_ssh", "Check power and SSH trust. Run onboard for local "
                                        "fingerprint review. Stop on changed keys. Never reflash.")
-                yield endpoint
+                yield (endpoint, ssh) if browser else endpoint
             finally:
                 if ssh.poll() is None:
                     ssh.terminate()

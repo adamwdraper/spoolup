@@ -7,11 +7,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import ui
+from . import pairing, ui
 from .portable import IMAGE_HASH, verify
 
 APP = "/Applications/Raspberry Pi Imager.app"
@@ -110,21 +110,65 @@ def writer_environment():
     return dict(os.environ, RPI_IMAGER_USE_LEGACY_AUTHOPEN="1")
 
 
+# Only these fixed diagnostics may cross the JSON boundary.
+WRITE_MESSAGES = {
+    "recheck_imager": "Imager validation failed before writing.",
+    "recheck_image": "Image verification failed before writing.",
+    "recheck_card": "Card changed or became unavailable. Review the target again.",
+    "prepare_first_boot": "Could not prepare SSH and login settings. Imager did not start.",
+    "pairing_save_failed": "Imager reported success but pairing could not be saved. Stop before booting. Do not retry automatically.",
+    "launch_imager": "Could not launch Imager. No write attempted.",
+    "authorization_unavailable": "Imager could not use device authorization. No retry. Do not boot this card.",
+    "authorization_declined": "Drive approval was declined. No retry will be attempted.",
+    "authorization_failed": "macOS could not authorize access to this SD card. No automatic retry.",
+    "unmount_failed": "Close apps using the SD card before trying again.",
+    "verification_failed": "Imager could not verify the card. Do not boot it.",
+    "imager_failed": "Imager failed. Do not boot this card. No automatic retry.",
+    "completion_missing": "Imager exited normally but the completion message was missing. Do not boot this card.",
+    "ejection_unconfirmed": "Imager reported success. Confirm safe ejection in Finder before removal. Do not rewrite.",
+}
+
+
+class WriteFailure(ValueError):
+    def __init__(self, code, exit_status=None):
+        self.code = code
+        self.exit_status = exit_status
+        super().__init__(WRITE_MESSAGES[code])
+
+
+@contextmanager
+def writing_step(code):
+    try:
+        yield
+    except Exception as exc:
+        raise WriteFailure(code) from exc
+
+
+def recheck_card(target):
+    with writing_step("recheck_card"):
+        if card() != target:
+            raise ValueError("Card changed")
+
+
 def write(image, target, script, approval, report=None):
     if not isinstance(approval, Card) or approval != target:
         raise ValueError("Cancelled. No write attempted.")
-    engine()
-    verify(image)
-    if card() != target:
-        raise ValueError("Card changed. Review the target again.")
+    with writing_step("recheck_imager"):
+        engine()
+    with writing_step("recheck_image"):
+        verify(image)
+    recheck_card(target)
     if callable(script):
-        script = script()
-    with tempfile.TemporaryDirectory() as tmp:
+        with writing_step("prepare_first_boot"):
+            script = script()
+    boot = script if isinstance(script, pairing.FirstBoot) else None
+    with tempfile.TemporaryDirectory() as tmp, (
+        pairing.stage(boot) if boot else nullcontext()
+    ) as publish:
         path = Path(tmp) / "firstrun.sh"
-        path.write_text(script, encoding="utf8")
+        path.write_text(boot.script if boot else script, encoding="utf8")
         path.chmod(0o600)
-        if card() != target:
-            raise ValueError("Card changed. Review the target again.")
+        recheck_card(target)
         if report is None:
             print(
                 "Starting Imager. Check for macOS approval. Keep the card inserted.",
@@ -142,9 +186,8 @@ def write(image, target, script, approval, report=None):
         ]
         done = False
         failure = None
-        with (
-            nullcontext(report) if report else ui.progress() as display,
-            subprocess.Popen(
+        with writing_step("launch_imager"):
+            process = subprocess.Popen(
                 args,
                 env=writer_environment(),
                 stdin=subprocess.DEVNULL,
@@ -152,45 +195,44 @@ def write(image, target, script, approval, report=None):
                 stderr=subprocess.STDOUT,
                 text=True,
                 errors="replace",
-            ) as proc,
-        ):
+            )
+        with process as proc, (nullcontext(report) if report else ui.progress()) as display:
             for line in proc.stdout:
                 # Imager 2.1.0 clears the progress line even when stderr is piped.
                 line = re.sub(r"\x1b\[[0-9;]*[Km]", "", line)
                 if "privileged helper is not available" in line.lower():
-                    failure = "Imager could not use device authorization. No retry. Do not boot this card."
+                    failure = "authorization_unavailable"
                 elif (
                     "authorization cancelled" in line.lower()
                     or "not given permission to write" in line.lower()
                 ):
-                    failure = "Drive approval was declined. No retry will be attempted."
+                    failure = "authorization_declined"
                 elif "authorization failed" in line.lower():
-                    failure = "macOS could not authorize access to this SD card. No automatic retry."
+                    failure = "authorization_failed"
                 elif "failed to unmount disk" in line.lower():
-                    failure = "Close apps using the SD card before trying again."
+                    failure = "unmount_failed"
+                elif "verification failed" in line.lower():
+                    failure = "verification_failed"
                 if line.strip() == "Write successful.":
                     done = True
                 match = re.search(r"(Writing|Verifying):.*?\]\s*(\d{1,3})\s*%", line)
                 if match:
                     display(match[1], int(match[2]))
-        if proc.returncode or not done:
-            if proc.returncode == 0:
-                raise ValueError(
-                    "Imager exited normally but the completion message was missing. Check the boot files before retrying."
-                )
-            raise ValueError(
-                failure
-                or f"Imager exited with status {proc.returncode}. Do not boot this card. No automatic retry."
-            )
-    for _ in range(8):
-        if target.name not in disks()["AllDisks"]:
-            if report is None:
-                print("\nImager finished and the card is ejected.")
-            return
-        time.sleep(1)
-    raise ValueError(
-        "Write succeeded. Eject in Finder before removal, then use find. No rewrite needed."
-    )
+        if proc.returncode or failure or not done:
+            code = failure or ("imager_failed" if proc.returncode else "completion_missing")
+            raise WriteFailure(code, proc.returncode)
+        # A verified card still needs its pairing secret if ejection is delayed.
+        if publish:
+            with writing_step("pairing_save_failed"):
+                publish()
+    with writing_step("ejection_unconfirmed"):
+        for _ in range(8):
+            if target.name not in disks()["AllDisks"]:
+                if report is None:
+                    print("\nImager finished and the card is ejected.")
+                return
+            time.sleep(1)
+        raise TimeoutError
 
 
 def discovery_ready():

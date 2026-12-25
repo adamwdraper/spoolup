@@ -119,6 +119,17 @@ class AgentTests(unittest.TestCase):
         self.write.assert_not_called()
         self.provision.assert_not_called()
 
+    def test_safe_writer_diagnostics(self):
+        for code, status in [("prepare_first_boot", None), ("authorization_failed", 1),
+                             ("completion_missing", 0), ("ejection_unconfirmed", None)]:
+            self.write.side_effect = macos.WriteFailure(code, status)
+            event = self.install(expected=1)[-1]
+            self.assertEqual(event["code"], code)
+            self.assertEqual(event.get("imager_exit_status"), status)
+            self.assertEqual(event["guidance"], macos.WRITE_MESSAGES[code])
+            self.write.assert_called_once()
+            self.write.reset_mock()
+
     def test_write_uncertain_no_retry(self):
         self.write.side_effect = ValueError("private-path")
         self.assertEqual(self.install(expected=1)[-1]["code"], "write_or_ejection_unconfirmed")

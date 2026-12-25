@@ -39,3 +39,11 @@ git diff --check
 ```
 
 Reuse an existing environment when available. Run `./setup --wizard` for a visual preview and stop before disk approval. Test both standard and compact terminal sizes. Use Textual pilot tests and mocks for media writes, network access and credentials. Check that UI tests actually ran when Textual is optional. A mocked write does not establish that a real card boots.
+
+## Reset SpoolUp for a fresh-user test
+
+Only reset when the user explicitly requests a fresh test. Never use cleanup to troubleshoot a failed write or changed SSH identity.
+
+- On the installation Mac, stop other SpoolUp runs and preview with `./reset-test`. Use `--hostname workshop` for a host other than `octopi` and `--keep-image` if the user wants to reuse the download. Use the same options when applying.
+- Explain that reset removes shared test caches, the virtual environment and the selected Pi’s saved SSH identity, pairing records and OctoPrint login. Have the user shut down the Pi safely before deleting their only access.
+- Run `./reset-test --apply` and leave the Mac confirmation to the user. Respect cancellation. Report the verified result and leave the checkout clean for the next test. The script leaves the Pi and SD card untouched. See [reset details](README.md#repeat-a-first-time-setup-test).

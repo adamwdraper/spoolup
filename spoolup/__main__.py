@@ -77,6 +77,9 @@ def first_boot(host, wifi=None):
         ]
 
     def render():
+        from .pairing import FirstBoot, script as pairing_script
+
+        pairing = secrets.token_hex(32)
         key = access.provision(host)
         if not re.fullmatch(
             r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}", key
@@ -94,6 +97,7 @@ def first_boot(host, wifi=None):
             f'"$custom" set_hostname {host}',
             *network,
             "install -d -m 755 /etc/ssh/sshd_config.d",
+            pairing_script(pairing),
             "printf '%s\\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'AuthenticationMethods publickey' > /etc/ssh/sshd_config.d/00-octopi-setup.conf",
             f"\"$custom\" enable_ssh -k '{key}'",
             "sed -i 's/ systemd.run=.*$//' \"$boot/cmdline.txt\"",
@@ -102,7 +106,7 @@ def first_boot(host, wifi=None):
             "exit 0",
             "",
         ]
-        return "\n".join(lines)
+        return FirstBoot(host, pairing, "\n".join(lines))
 
     return render
 
@@ -287,12 +291,15 @@ def main(argv=None):
         "inspect": "Inspect first-run state over trusted SSH without changing setup",
         "onboard": "Set up OctoPrint on an existing managed Pi without a printer",
         "credentials": "Reveal the saved administrator login locally on this Mac",
-        "open": "Open OctoPrint through a temporary SSH tunnel",
+        "open": "Open OctoPrint at the Pi’s .local address",
     }
     for name, description in onboarding.items():
         cmd = commands.add_parser(name, help=description)
         cmd.add_argument("--hostname", default="octopi", help="Managed hostname without .local")
         cmd.add_argument("--json", action="store_true", help="JSON Lines (default)")
+        if name == "open":
+            cmd.add_argument("--tunnel", action="store_true",
+                             help="Use an encrypted SSH forward until interrupted")
     ssh = commands.add_parser(
         "ssh", help="Use this computer’s managed key for an installed Pi"
     )

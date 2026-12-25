@@ -150,6 +150,12 @@ def run(args, first_boot, lookup):
         emit("waiting", action="move_card_and_power_on", card_ejected=True,
              network=args.network)
         return discover(host, args.wait, lookup, installed=True)
+    except macos.WriteFailure as exc:
+        fields = {}
+        if type(exc.exit_status) is int:
+            fields["imager_exit_status"] = exc.exit_status
+        emit("error", stage=stage, code=exc.code, guidance=macos.WRITE_MESSAGES[exc.code], **fields)
+        return 1
     except KeyboardInterrupt:
         emit("interrupted", stage=stage)
         return 130
