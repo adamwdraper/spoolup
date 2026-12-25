@@ -16,22 +16,21 @@ except ImportError:
 console = None
 
 
-def configure(plain=False):
+def configure():
     global console
     console = None
-    if Console and not plain and sys.stdout.isatty() and os.getenv("TERM") != "dumb":
+    if Console and sys.stdout.isatty() and os.getenv("TERM") != "dumb":
         console = Console(highlight=False, markup=False)
 
 
-def panel(title, rows, danger=False):
+def panel(title, rows):
     if not console:
         print(title)
         for label, value in rows:
             print(f"  {label}  {value}")
         return
-    color = "bright_red" if danger else "cyan"
     grid = Table.grid(padding=(0, 2), expand=True)
-    grid.add_column(style="bold " + color)
+    grid.add_column(style="bold cyan")
     grid.add_column(ratio=1)
     for label, value in rows:
         grid.add_row(Text(label), Text(value))
@@ -40,34 +39,10 @@ def panel(title, rows, danger=False):
             grid,
             title=Text(title, style="bold"),
             title_align="left",
-            border_style=color,
+            border_style="cyan",
             padding=(1, 2),
             width=min(console.width, 72),
         )
-    )
-
-
-def welcome(rows, ready):
-    panel("SpoolUp  /  1 of 4", rows)
-    if ready:
-        print("Ready to configure your Pi. Nothing is erased until you approve.")
-    else:
-        print("Check the card and try again.")
-    print("Ctrl+C to quit.\n")
-
-
-def review(host, card):
-    panel(
-        "3 of 4  /  Review before erasing",
-        [
-            ("Target", str(card)),
-            ("Image", "OctoPi 1.1.0   /   SHA-256 verified"),
-            ("Server", f"{host}.local"),
-            ("SSH", f"Key only · ~/.ssh/octopi-setup/{host}/"),
-            ("macOS", "May ask for access to the selected card."),
-            ("Warning", "Every partition on this card will be erased."),
-        ],
-        danger=True,
     )
 
 

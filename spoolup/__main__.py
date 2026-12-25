@@ -1,6 +1,5 @@
 import argparse
 import base64
-import getpass
 import hashlib
 import http.client
 import os
@@ -10,26 +9,11 @@ import socket
 import subprocess
 import sys
 import time
-import warnings
-import webbrowser
 import zipfile
 from pathlib import Path
 
 from . import access, portable, ui
 from . import wifi as macwifi
-
-
-def ask(label, default=""):
-    return input(label + (f" [{default}]" if default else "") + ": ").strip() or default
-
-
-def secret(label, confirm=True):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        first = getpass.getpass(label + ": ")
-        if confirm and first != getpass.getpass("Repeat " + label + ": "):
-            raise ValueError("Passwords do not match.")
-        return first
 
 
 def password_hash(password):
@@ -129,7 +113,7 @@ def lookup(host, wait):
         time.sleep(min(3, max(0, deadline - time.monotonic())))
 
 
-def find(host, wait, interactive=False):
+def find(host, wait):
     host = portable.address(host)
     print(f"Looking for OctoPrint at {host}…", flush=True)
     with ui.status("Checking the OctoPrint web interface…"):
@@ -139,8 +123,6 @@ def find(host, wait, interactive=False):
         return 1
     url = f"http://{host}/"
     print(result, url, "\nConfirm this is your Pi before entering credentials.")
-    if interactive and ask("Open browser? y/N").lower() == "y":
-        webbrowser.open(url)
     return 0
 
 
@@ -156,82 +138,6 @@ def preflight():
     except (OSError, subprocess.SubprocessError):
         return [("!", "Check SD reader access.")], None
     return [("✓", f"SD card  {target}")], target
-
-
-def startup():
-    if sys.platform != "darwin":
-        print("Card installation requires macOS.", file=sys.stderr)
-        return 1
-    while True:
-        with ui.status("Checking the SD card…"):
-            rows, target = preflight()
-            ready = target is not None
-        ui.welcome(rows, ready)
-        prompt = "Press Enter to continue: " if ready else "Press Enter to recheck: "
-        while input(prompt).strip():
-            print("Press Enter or Ctrl+C to quit.")
-        if ready:
-            return install(None, target)
-
-
-def install(image, target=None):
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise ValueError("Installation requires an interactive terminal.")
-    from . import macos
-
-    if target is None:
-        target = macos.card()
-        print("Detected", target)
-    with ui.status("Preparing and verifying OctoPi…"):
-        selected = portable.prepare(image)
-    ui.panel(
-        "2 of 4  /  Configure your Pi",
-        [
-            ("Account", "Created automatically. No login details to remember."),
-            ("Network", "Choose Wi-Fi or leave its name blank for Ethernet."),
-            ("SSH", "Key-only access. The private key stays on this computer."),
-        ],
-    )
-    host = portable.hostname(ask("Pi hostname", "octopi"))
-    try:
-        socket.getaddrinfo(host + ".local", 80)
-    except socket.gaierror:
-        pass
-    else:
-        raise ValueError(
-            "Hostname already resolves. Choose a different name."
-        )
-    network = macwifi.Network()
-    if ask("Use this Mac’s current Wi-Fi with permission? y/N").lower() == "y":
-        network = macwifi.request()
-    ssid = network.name or input("Wi-Fi name (Enter for Ethernet): ")
-    if network.name:
-        print("Current network:", ascii(ssid))
-    wifi = None
-    if ssid:
-        credential = network if network.psk else secret("Wi-Fi password", confirm=False)
-        wifi = (ssid, credential, ask("Wi-Fi country", portable.region_hint()).upper())
-        del credential
-    del network
-    script = first_boot(host, wifi)
-    del wifi
-    macos.engine()
-    ui.review(host, target)
-    approval = (
-        target if ask("Erase this card and install? y/N").lower() == "y" else None
-    )
-    macos.write(selected, target, script, approval)
-    ui.panel(
-        "4 of 4  /  First boot",
-        [
-            ("1", "Insert the ejected card into the powered-off Pi."),
-            ("2", "Connect Ethernet if selected and turn on the Pi."),
-            ("3", f"Allow several minutes for {host}.local to come online."),
-        ],
-    )
-    if ask("Press Enter to wait for OctoPrint, or type skip"):
-        return 0
-    return find(host, 300, True)
 
 
 class AgentParser(argparse.ArgumentParser):
@@ -292,8 +198,7 @@ def main(argv=None, *, bootstrap=None):
         argv = ["install", *argv]
     # Unknown first arguments belong to the default agent interface. Ordinary
     # argparse errors can echo a sensitive argument to stderr.
-    other_modes = {"--wizard", "--fullscreen", "--inline", "--plain",
-                   "check", "verify", "ssh", "find"}
+    other_modes = {"--wizard", "--fullscreen", "check", "verify", "ssh", "find"}
     machine = argv[0] not in other_modes or bool(set(argv) & {"--agent", "--json", "--jsonl", "--schema"})
     parser_type = AgentParser if machine else argparse.ArgumentParser
     parser = parser_type(
@@ -302,15 +207,8 @@ def main(argv=None, *, bootstrap=None):
                     "and local Mac approvals. Use --wizard for guided setup.",
         epilog="Use spoolup help --json for command discovery or spoolup schema for JSON Schema.",
     )
-    parser.add_argument(
-        "--plain", action="store_true", help="Disable styled terminal output"
-    )
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--wizard", "--fullscreen", action="store_true",
-                      help="Open the full-screen macOS wizard")
-    mode.add_argument(
-        "--inline", action="store_true", help="Use scrolling setup prompts"
-    )
+    parser.add_argument("--wizard", "--fullscreen", action="store_true",
+                        help="Open the full-screen macOS wizard")
     commands = parser.add_subparsers(dest="action")
     for name, desc in (
         ("install", "Wi-Fi-first agent installation (default on macOS)"),
@@ -389,21 +287,13 @@ def dispatch(args, parser, onboarding, bootstrap):
 
         return setup_flow.run(args)
     if args.action in ("install", "provision"):
-        if args.action == "provision" and (args.inline or args.plain):
-            parser.error("Use provision in agent mode")
-        if args.inline or args.plain:
-            if args.agent or args.json or any(value is not None for value in (
-                args.network, args.hostname, args.country, args.card_wait, args.wait
-            )):
-                parser.error("Agent options cannot be combined with inline setup")
-        else:
-            args.json = True
-            if args.network == "ethernet" and args.country is not None:
-                parser.error("--country only applies to Wi-Fi")
-            args.network = args.network or "wifi"
-            args.hostname = "octopi" if args.hostname is None else args.hostname
-            args.card_wait = 300 if args.card_wait is None else args.card_wait
-            args.wait = 300 if args.wait is None else args.wait
+        args.json = True
+        if args.network == "ethernet" and args.country is not None:
+            parser.error("--country only applies to Wi-Fi")
+        args.network = args.network or "wifi"
+        args.hostname = "octopi" if args.hostname is None else args.hostname
+        args.card_wait = 300 if args.card_wait is None else args.card_wait
+        args.wait = 300 if args.wait is None else args.wait
     machine = getattr(args, "json", False)
     if machine and (getattr(args, "wait", 0) < 0 or getattr(args, "card_wait", 0) < 0):
         parser.error("Wait times must be nonnegative")
@@ -422,7 +312,7 @@ def dispatch(args, parser, onboarding, bootstrap):
         from . import agent
 
         return agent.run(args, first_boot, lookup)
-    ui.configure(args.plain)
+    ui.configure()
     try:
         if args.action == "ssh":
             return access.connect(args.host, args.command)
@@ -449,17 +339,12 @@ def dispatch(args, parser, onboarding, bootstrap):
             if not sys.stdin.isatty() or not sys.stdout.isatty():
                 parser.print_help()
                 return 0
-            if args.wizard and ui.console and sys.platform == "darwin":
-                try:
-                    from .wizard import Wizard
-                except ModuleNotFoundError as exc:
-                    if exc.name != "textual":
-                        raise
-                else:
-                    Wizard(preflight, first_boot).run()
-                    return 0
-            return startup()
-        return install(args.image)
+            if sys.platform != "darwin" or not ui.console:
+                raise ValueError("The wizard requires a full-screen terminal on macOS.")
+            from .wizard import Wizard
+
+            Wizard(preflight, first_boot).run()
+            return 0
     except (EOFError, KeyboardInterrupt):
         print(
             "\nInterrupted. If writing started, verify the card before use.",
@@ -471,7 +356,6 @@ def dispatch(args, parser, onboarding, bootstrap):
         ValueError,
         subprocess.CalledProcessError,
         zipfile.BadZipFile,
-        getpass.GetPassWarning,
     ) as exc:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 1

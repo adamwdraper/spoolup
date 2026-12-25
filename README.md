@@ -26,7 +26,7 @@ git clone https://github.com/adamwdraper/spoolup.git
 cd spoolup
 ```
 
-Use the checkout launcher. The launcher tests password hashing before preparing an image, requesting Wi-Fi or asking for disk approval. If needed, it creates or reuses `.venv`, installs the pinned password hasher and restarts once. Interactive setup also prepares the UI dependencies. First use may require internet access. If `dependencies_unavailable` appears, resolve network or Python environment access before setup. No disk approval has been requested at that stage.
+Use the checkout launcher. The launcher tests password hashing before preparing an image, requesting Wi-Fi or asking for disk approval. If needed, it creates or reuses `.venv`, installs the pinned password hasher and restarts once. The wizard also prepares the UI dependencies. First use may require internet access. If `dependencies_unavailable` appears, resolve network or Python environment access before setup. No disk approval has been requested at that stage.
 
 `./setup status --json`, `find`, `help` and `schema` work without installing packages. For the optional installed `spoolup` command, create a virtual environment and install the project with `python3 -m venv .venv` and `.venv/bin/python -m pip install .`.
 

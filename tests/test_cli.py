@@ -31,25 +31,24 @@ class Tests(unittest.TestCase):
         self.assertTrue(sha512_crypt.verify("fixture-password", hashed))
         self.assertTrue(hashed.startswith("$6$"))
 
-    def test_interactive_display_modes(self):
+    def test_wizard_modes(self):
         from spoolup import __main__ as cli
 
         with patch.object(cli.sys, "platform", "darwin"), patch.object(
             cli.sys.stdin, "isatty", return_value=True
         ), patch.object(cli.sys.stdout, "isatty", return_value=True), patch.object(
             cli, "ui"
-        ), patch.object(cli, "startup", return_value=0) as startup:
-            with patch.dict("sys.modules", {"spoolup.wizard": unittest.mock.Mock()}) as modules:
-                self.assertEqual(cli.main(["--wizard"]), 0)
-                modules["spoolup.wizard"].Wizard.return_value.run.assert_called_once_with()
-                startup.assert_not_called()
-            self.assertEqual(cli.main(["--inline"]), 0)
-            startup.assert_called_once_with()
-            self.assertEqual(cli.main(["--plain"]), 0)
-            self.assertEqual(startup.call_count, 2)
-            with patch.object(cli, "install", return_value=0) as install:
-                self.assertEqual(cli.main(["--inline", "install"]), 0)
-                install.assert_called_once_with(None)
+        ), patch.dict("sys.modules", {"spoolup.wizard": unittest.mock.Mock()}) as modules:
+            wizard = modules["spoolup.wizard"].Wizard
+            for flag in ("--wizard", "--fullscreen"):
+                self.assertEqual(cli.main([flag]), 0)
+                wizard.assert_called_once_with(cli.preflight, cli.first_boot)
+                wizard.return_value.run.assert_called_once_with()
+                wizard.reset_mock()
+            cli.ui.console = None
+            with patch("sys.stderr"):
+                self.assertEqual(cli.main(["--wizard"]), 1)
+            wizard.assert_not_called()
 
     def test_address(self):
         self.assertEqual(portable.address("Office"), "office.local")
@@ -151,24 +150,6 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             first_boot("x;echo")
 
-
-class WelcomeTests(unittest.TestCase):
-    @patch("spoolup.__main__.sys.platform", "darwin")
-    @patch("spoolup.macos.engine")
-    @patch("spoolup.macos.discovery_ready", return_value=True)
-    @patch("spoolup.macos.card")
-    @patch("spoolup.__main__.ui.welcome")
-    @patch("spoolup.__main__.install")
-    def test_retry(self, install, welcome, card, *unused):
-        from spoolup.__main__ import startup
-
-        target = macos.Card("disk4", "demo", 127865454592, 124)
-        card.side_effect = [ValueError("Insert a card"), target]
-        with patch("builtins.input", side_effect=["find", "", ""]):
-            startup()
-        self.assertEqual([c.args[1] for c in welcome.call_args_list], [False, True])
-        install.assert_called_once_with(None, target)
-
     @patch("spoolup.__main__.preflight")
     @patch("spoolup.__main__.find", return_value=0)
     def test_find_without_card(self, find, preflight):
@@ -176,4 +157,6 @@ class WelcomeTests(unittest.TestCase):
 
         self.assertEqual(main(["find"]), 0)
         find.assert_called_once_with("octopi", 0)
+        self.assertEqual(main(["find", "workshop"]), 0)
+        find.assert_called_with("workshop", 0)
         preflight.assert_not_called()
