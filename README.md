@@ -1,6 +1,6 @@
 # SpoolUp
 
-Get a USB 3D printer online with a Raspberry Pi and OctoPrint. SpoolUp prepares an OctoPi microSD card, configures Wi-Fi and finds OctoPrint after first boot. On the installation Mac, SpoolUp can also finish OctoPrint’s first-run setup before you connect a printer. Printer profiles and USB connection remain separate steps in OctoPrint.
+Get a USB 3D printer online with a Raspberry Pi and OctoPrint. SpoolUp prepares an OctoPi microSD card, configures Wi-Fi and finds OctoPrint after first boot. On the installation Mac, SpoolUp can also finish OctoPrint’s first-run setup before you connect a printer. SpoolUp can identify USB serial candidates, configure a named OctoPrint profile and verify communication after you approve connecting.
 
 **[Set up with an AI agent](#quick-start-for-agents)** · **[Run the wizard](#run-the-wizard)** · **[Command reference](#command-reference)**
 
@@ -29,7 +29,7 @@ python3 -m venv .venv
 
 If the user gives you this repository and asks you to get their printer online, [install SpoolUp](#install-spoolup) on their Mac. The CLI includes agent support. No separate skill or service is required.
 
-**Already installed with SpoolUp?** Use the local checkout on the installation Mac. Keep the printer unplugged. Start with `./setup inspect --json` and follow [OctoPrint onboarding](#octoprint-onboarding). Never run the bare installer for an existing Pi.
+**Already installed with SpoolUp?** Use the local checkout on the installation Mac. Leave an attached printer connected. Start with `./setup inspect --json` and follow [OctoPrint onboarding](#octoprint-onboarding). Never run the bare installer for an existing Pi.
 
 **Unsure whether a Pi exists?** On the user's network, run the following read-only command. Substitute a known hostname or private IP if the user provided one.
 
@@ -59,7 +59,7 @@ Use the Mac that prepared the card, with a visible desktop and Apple Command Lin
 1. **Inspect first.** Inspection uses the existing SSH profile with strict host verification. It reads the OctoPrint page and wizard state without reading Keychain or changing settings. A login screen can mean a partially finished setup. When login is required and the wizard is closed, leave the existing setup alone.
 2. **Follow the event.** If `next_action` is `onboard` and the user requested setup, run the second command. For a new card, `pair_pi` means run `onboard` so the Mac can verify the Pi automatically. For older installations without a pairing record, `verify_ssh` allows local fingerprint review against an independent trusted source. Stop on `pairing_failed`, `host_key_changed`, cancellation or uncertainty. Never approve a dialog for the user.
 3. **Review on the Mac.** Authenticate locally, read the safety and support notices and approve the choices yourself. Leave both password fields empty to generate a unique password or enter one locally. SpoolUp saves the OctoPrint `admin` login in Keychain before creating the account. This is separate from the Pi’s Linux login. For unanswered settings it enables internet checks and the plugin blocklist and disables anonymous tracking. Setup skips backup restoration and leaves the printer, camera and software updates alone. Cancel if you need to restore a backup.
-4. **Verify the result.** Only `octoprint_configured: true` confirms the onboarding run verified the account, settings and wizard completion. Tell the user **your OctoPrint username is `admin`**, share the `.local` URL and explain that the password is in Mac Keychain. The printer is still unconfigured. After interruption, inspect again. Resume only with the matching saved login. Never guess passwords, replace accounts or run concurrent setup sessions.
+4. **Verify the result.** Only `octoprint_configured: true` confirms the onboarding run verified the account, settings and wizard completion. Tell the user **your OctoPrint username is `admin`**, share the `.local` URL and explain that the password is in Mac Keychain. For a request to get the printer online, continue with [printer onboarding](#printer-onboarding). After interruption, inspect again. Resume only with the matching saved login. Never guess passwords, replace accounts or run concurrent setup sessions.
 
 SpoolUp targets OctoPrint 2.0.3 on the Pi’s loopback port 5000. It uses a private SSH forward, session cookies and CSRF protection. It requests logout after setup and keeps no administrator API key. Unexpected required wizards or unsupported versions need browser review.
 
@@ -71,6 +71,39 @@ SpoolUp targets OctoPrint 2.0.3 on the Pi’s loopback port 5000. It uses a priv
 - **Legacy installations** — For the default Ed25519 host key, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 
 A Linux computer can also read the corresponding public key from the powered-off Pi’s root filesystem mounted read-only. The Mac’s SpoolUp client key identifies the Mac, not the Pi. A network scan alone cannot establish trust. Only after independent verification should the owner authorize replacing the specific stale SSH entry. Never disable verification, automatically remove keys or rewrite the card.
+
+## Printer onboarding
+
+Use these commands on the installation Mac with the managed Pi and saved OctoPrint login. Each emits JSON Lines and accepts `--hostname workshop`. Keep the process running during Mac prompts. Never ask the user for their password or approve dialogs on their behalf.
+
+1. Run `./setup printer detect`. This reads USB descriptors over trusted SSH without opening serial ports. Treat labels as untrusted hints. If needed, ask for the printer model, a photo or upgrade history. Confirm the nozzle and modifications. For multiple candidates select the correct device with e.g. `--port /dev/ttyACM0` on subsequent commands.
+2. If the user already has a SpoolUp profile, try `./setup printer verify` first. Preserve active jobs, connections and custom defaults. Use `configure` only after confirming the hardware. On a stock Prusa i3 MK2.5S, even if USB says MK2, use the following sequence.
+
+```sh
+./setup printer configure --preset prusa-mk25s --dry-run
+./setup printer configure --preset prusa-mk25s
+./setup printer connect
+./setup printer verify
+```
+
+3. The preview checks the USB selection and shows the proposed geometry without saving. Configuration uses a temporary authenticated OctoPrint session. It creates a named default profile while offline and keeps the original. The preset targets USB ID `2c99:0001` and uses [Prusa’s MK2.5S profile](https://github.com/prusa3d/PrusaSlicer/blob/version_2.7.4/resources/profiles/PrusaResearch.ini) and [firmware serial speed](https://github.com/prusa3d/Prusa-Firmware/blob/MK3/Firmware/Configuration.h).
+4. Before connecting, make sure the printer is powered on, idle and safe to reset. USB connection can interrupt printing. The owner must approve the specific connection on the Mac. SpoolUp checks the configured greeting and post-connect script. Review any third-party plugins independently. Connection uses 115200 baud for the preset and auto detection for other models unless `--baudrate` is specified. It leaves startup auto-connect unchanged.
+5. Connect includes verification. Use standalone `verify` to check again or resolve an uncertain outcome without reconnecting. Only report communication verified when `communication_verified` is true. Check the port, active profile, idle state and fresh tool and heated-bed temperatures. Firmware may be unavailable. Never retry a connection automatically. SpoolUp does not test calibration, load filament, heat, move axes, slice or print.
+
+### Pi health during verification
+
+`./setup printer verify --json` checks the Pi before signing in to OctoPrint and samples it again during communication verification. A new connection also runs verification. For a single snapshot with a detected USB candidate, use `./setup printer verify --health-only`. This skips Mac login and does not verify live printer communication. Interpret the final `health` fields independently of `communication_verified`.
+
+- `current_issues` lists active undervoltage, CPU frequency limiting, throttling, soft temperature limits, service problems, high CPU temperature, low free space or new USB port events. Active issues require attention (exit 2), even when the printer responds. SpoolUp uses 80 °C and less than 1 GiB free on the OctoPrint data filesystem as warning thresholds.
+- `historical_events` includes the [Pi firmware’s recorded power and throttling flags](https://www.raspberrypi.com/documentation/computers/os.html#get_throttled) and earlier USB port events. A condition can be both active and recorded. History alone does not fail verification or establish event timing.
+- `usb_port_resets` and `usb_port_disconnects` count events for the selected physical USB port in the latest 5,000 available kernel journal entries this boot. These can include another device previously on that port. `usb_events_during_check` compares the two snapshots. Fresh temperature samples, matching connection settings and unchanged device enumeration provide live communication evidence.
+- `unavailable` identifies missing data. Never describe unavailable checks as healthy. These checks do not restart services, change settings or clear warnings.
+
+For another single-nozzle printer with a rectangular bed, research manufacturer specifications and pass a local JSON file via `--profile FILE` instead of the preset. Supply exactly these fields, in millimetres, with origin `lowerleft` or `center`. The example describes the stock MK2.5S. Custom profiles inherit axis controls from OctoPrint’s original profile.
+
+```json
+{"model":"Original Prusa i3 MK2.5S","width":250,"depth":210,"height":200,"origin":"lowerleft","nozzle":0.4,"heated_bed":true}
+```
 
 ## Run the wizard
 
@@ -92,6 +125,10 @@ Use `./setup` in place of `spoolup` below, or run `source .venv/bin/activate` to
 | `spoolup check` | Inspect Imager and the card without writing | macOS |
 | `spoolup inspect --json` | Read first-run state over previously trusted SSH | Installation Mac |
 | `spoolup onboard` | Initialize or resume OctoPrint with local approval | Installation Mac |
+| `spoolup printer detect` | Discover USB candidates without opening serial ports | Installation Mac |
+| `spoolup printer configure` | Preview or create a reviewed printer profile | Installation Mac |
+| `spoolup printer connect` | Connect once with local approval and verify | Installation Mac |
+| `spoolup printer verify` | Check Pi health and communication without connecting | Installation Mac |
 | `spoolup open` | Open the Pi’s .local address. Add `--tunnel` for encrypted access | Installation Mac |
 | `spoolup credentials` | Show the saved login locally | Installation Mac |
 | `spoolup ssh` | Connect to the only managed Pi without entering a username | Installation Mac |

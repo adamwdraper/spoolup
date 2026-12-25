@@ -34,7 +34,8 @@ static int account(NSString *operation, NSString *host) {
     int fd = fdText ? atoi(fdText) : -1;
     struct stat info;
     if (!show && (fd < 3 || fstat(fd, &info) || !S_ISFIFO(info.st_mode))) return 1;
-    if (!show && !create && ![operation isEqual:@"resume"]) return 1;
+    BOOL printer = [operation isEqual:@"printer"];
+    if (!show && !create && !printer && ![operation isEqual:@"resume"]) return 1;
     if (!authenticate(host)) return 2;
     NSDictionary *item = @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService: [@"SpoolUp OctoPrint — " stringByAppendingString:host],
@@ -46,6 +47,10 @@ static int account(NSString *operation, NSString *host) {
     if (status != errSecSuccess && status != errSecItemNotFound) return 1;
     NSData *data = CFBridgingRelease(result);
     if (!create && !data) return 3;
+    if (printer) {
+        [[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:NO] writeData:data];
+        return 0;
+    }
     if (show) {
         NSString *password = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         NSAlert *alert = panel([@"OctoPrint — " stringByAppendingString:host],
