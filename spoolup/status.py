@@ -18,7 +18,8 @@ def authenticated(host, device, octoprint, usb):
             report.observe(connection="failed")
         if state not in ("Offline", "Operational"):
             return
-        report.observe(connection="untested" if state == "Offline" else "verified")
+        if state == "Offline":
+            report.observe(connection="untested")
         if not device:
             return
         try:
@@ -35,8 +36,7 @@ def authenticated(host, device, octoprint, usb):
         matches = (current["connector"] == "serial" and current["profile"] == profile["id"]
                    and current["parameters"].get("port") == device["port"])
         usb["connection_matches"] = matches
-        if not matches:
-            report.observe(connection="failed")
+        report.observe(connection="verified" if matches else "failed")
 
 
 def managed(host, authenticate, facts):

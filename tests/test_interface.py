@@ -164,6 +164,20 @@ class SnapshotTests(unittest.TestCase):
         self.login.assert_not_called()
         self.tunnel.assert_not_called()
 
+    def test_operational_without_a_unique_device_or_valid_profile_is_unknown(self):
+        replies = {"/api/connection": {"current": {"state": "Operational"}},
+                   "/api/printerprofiles": {"profiles": {"_default": {"id": "_default", "default": True}}}}
+        self.api.request.side_effect = replies.__getitem__
+        for devices in ([], [self.device, dict(self.device, port="/dev/ttyACM1")], [self.device]):
+            with self.subTest(count=len(devices)):
+                self.devices.return_value = devices
+                result = self.snapshot("--authenticated")
+                self.assertEqual(result["printer"]["connection"], "Operational")
+                self.assertIsNone(result["printer"]["connection_matches"])
+                self.assertEqual(result["verification"]["connection"], "unknown")
+                if len(devices) == 1:
+                    self.assertIs(result["printer"]["profile_verified"], False)
+
     def test_authenticated_gets_only_and_never_verifies_communication(self):
         profile = printer.profile_for(printer.PRUSA, printer.PRUSA_USB)
         current = dict(state="Operational", connector="serial", profile=profile["id"],
@@ -174,6 +188,11 @@ class SnapshotTests(unittest.TestCase):
         result = self.snapshot("--authenticated")
         self.assertTrue(result["octoprint"]["authenticated"])
         self.assertTrue(result["printer"]["connection_matches"])
+        self.assertEqual(result["verification"]["connection"], "verified")
+        current["parameters"]["port"] = "/dev/ttyACM1"
+        mismatch = self.snapshot("--authenticated")
+        self.assertIs(mismatch["printer"]["connection_matches"], False)
+        self.assertEqual(mismatch["verification"]["connection"], "failed")
         self.assertFalse(result["printer"]["communication_verified"])
         self.assertEqual(result["verification"]["communication"], "untested")
         current["state"] = "Printing"

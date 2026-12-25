@@ -32,7 +32,7 @@ Use the checkout launcher. The launcher tests password hashing before preparing 
 
 ## Quick start for agents
 
-Start every request with `./setup status --json`. This reports live evidence about the dashboard, managed identity and available hardware. Keep attached printers connected. If the user’s intent is unclear, ask whether this is a new or existing setup.
+Start every request with `./setup status --json`. This reports live evidence about the dashboard, managed identity and available hardware. Authenticated status verifies a connection only when the serial port and active profile match a single detected printer. Keep attached printers connected. If the user’s intent is unclear, ask whether this is a new or existing setup.
 
 For a confirmed fresh installation, back up the card and run `./setup provision --jsonl` once. **Approval erases the selected card.** The user handles local approvals, transfers the ejected card to the powered-off Pi and powers it on. SpoolUp pairs the Pi, sets up OctoPrint with local approval, checks USB and reports Pi health.
 
