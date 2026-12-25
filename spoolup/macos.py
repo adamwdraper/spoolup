@@ -36,7 +36,7 @@ def engine():
 
 
 def plist(*args):
-    return plistlib.loads(subprocess.check_output(args))
+    return plistlib.loads(subprocess.check_output(args, stderr=subprocess.DEVNULL))
 
 
 def disks():

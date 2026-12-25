@@ -65,7 +65,41 @@ class AgentTests(unittest.TestCase):
         self.network.assert_not_called()
         self.assertEqual(events[-1]["url"], "http://studio.local/")
         self.assertEqual(events[-1]["next_action"], "onboard")
-        self.assertIn("--hostname studio", events[-1]["guidance"])
+        self.assertEqual(events[-1]["hostname"], "studio.local")
+
+    def test_missing_hash_backend_fails_before_setup(self):
+        out, err = io.StringIO(), io.StringIO()
+        with patch("spoolup.__main__.password_hash", side_effect=ImportError("private-path")), patch(
+            "launch.bootstrap", side_effect=OSError("private-path")
+        ) as bootstrap, redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(main(["install", "--json"], bootstrap=bootstrap), 1)
+        self.assertNotIn("private-path", out.getvalue() + err.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["code"], "dependencies_unavailable")
+        self.assertEqual(json.loads(err.getvalue())["stage"], "dependencies")
+        bootstrap.assert_called_once_with(False)
+        for operation in (self.card, self.image, self.network, self.approve, self.provision, self.write):
+            operation.assert_not_called()
+
+    def test_interrupted_dependency_setup_stops_before_card(self):
+        with patch("spoolup.__main__.prepare_dependencies", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.install(expected=130)[-1]["stage"], "dependencies")
+        self.card.assert_not_called()
+
+    def test_read_only_modes_do_not_bootstrap(self):
+        with patch("spoolup.__main__.prepare_dependencies", side_effect=AssertionError):
+            self.cli("find", "--json")
+            self.cli("status", "192.168.1.5", "--json")
+            self.cli("help", "--json")
+            self.cli("schema")
+            self.cli("verify", "--json")
+
+    def test_output_flags_select_default_install_in_either_order(self):
+        for args in (["--jsonl", "--network", "ethernet"], ["--network", "ethernet", "--jsonl"]):
+            result = self.cli(*args)[-1]
+            self.assertEqual(result["operation"], "install")
+            self.assertEqual(result["next_action"], "onboard")
+        self.assertEqual(self.write.call_count, 2)
+        self.network.assert_not_called()
 
     def test_wifi_default_and_progress(self):
         def write(image, target, script, approval, report):
@@ -83,6 +117,32 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(events[-1]["url"], "http://octopi.local/")
         self.assertFalse(events[-1]["identity_verified"])
         self.network.assert_called_once()
+
+    def test_write_progress_is_bounded_per_stage(self):
+        def write(*args, report):
+            for stage in ("Writing", "Verifying"):
+                for pct in range(101):
+                    report(stage, pct)
+                    report(stage, pct)
+        self.write.side_effect = write
+        events = self.install()
+        samples = [(e["stage"], e["percent"]) for e in events if "percent" in e]
+        self.assertEqual(samples, [(stage, pct) for stage in ("writing", "verifying")
+                                   for pct in range(0, 101, 10)])
+        self.assertEqual([e["action"] for e in events if "action" in e][-1], "move_card_and_power_on")
+        self.assertEqual(events[-1]["status"], "complete")
+
+    def test_sparse_progress_keeps_actual_readings_and_errors(self):
+        def write(*args, report):
+            for pct in (3, 8, 12, 9, 65, 66, 100):
+                report("Writing", pct)
+            report("Verifying", 8)
+            raise macos.WriteFailure("verification_failed")
+        self.write.side_effect = write
+        events = self.install(expected=1)
+        self.assertEqual([e["percent"] for e in events if "percent" in e], [3, 12, 65, 100, 8])
+        self.assertEqual(events[-1]["error"]["code"], "verification_failed")
+        self.write.assert_called_once()
 
     def test_no_card_stops_before_image(self):
         self.card.side_effect = macos.NoSDCard()
@@ -191,7 +251,10 @@ class AgentTests(unittest.TestCase):
                 main(argv)
             self.assertEqual(stopped.exception.code, 1)
             self.assertEqual(err.getvalue(), "")
-            self.assertEqual(json.loads(out.getvalue()), {
+            self.assertNotIn("fixture-secret", out.getvalue())
+            event = json.loads(out.getvalue())
+            self.assertEqual(event["error"]["code"], "invalid_arguments")
+            self.assertEqual({key: event[key] for key in ("status", "stage", "code")}, {
                 "status": "error", "stage": "arguments", "code": "invalid_arguments",
             })
         self.card.assert_not_called()
