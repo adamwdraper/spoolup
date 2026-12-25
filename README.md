@@ -1,6 +1,6 @@
 # SpoolUp
 
-Get a USB 3D printer online with a Raspberry Pi and OctoPrint. SpoolUp prepares an OctoPi microSD card, configures Wi-Fi and finds OctoPrint after first boot. Connect the printer to the Pi over USB and finish printer setup in OctoPrint.
+Get a USB 3D printer online with a Raspberry Pi and OctoPrint. SpoolUp prepares an OctoPi microSD card, configures Wi-Fi and finds OctoPrint after first boot. On the installation Mac, SpoolUp can also finish OctoPrint’s first-run setup before you connect a printer. Printer profiles and USB connection remain separate steps in OctoPrint.
 
 **[Set up with an AI agent](#quick-start-for-agents)** · **[Run the wizard](#run-the-wizard)** · **[Command reference](#command-reference)**
 
@@ -29,13 +29,15 @@ python3 -m venv .venv
 
 If the user gives you this repository and asks you to get their printer online, [install SpoolUp](#install-spoolup) on their Mac. The CLI includes agent support. No separate skill or service is required.
 
-**Check for an existing Pi first.** On the user's network, run the following read-only command. Substitute a known hostname or private IP if the user provided one.
+**Already installed with SpoolUp?** Use the local checkout on the installation Mac. Keep the printer unplugged. Start with `./setup inspect --json` and follow [OctoPrint onboarding](#octoprint-onboarding). Never run the bare installer for an existing Pi.
+
+**Unsure whether a Pi exists?** On the user's network, run the following read-only command. Substitute a known hostname or private IP if the user provided one.
 
 ```sh
 ./setup find octopi --json
 ```
 
-If OctoPrint responds, show the URL and ask the user to confirm the device. Stop there. A failed lookup alone does not mean a card needs rewriting. For a Pi that is already set up or still booting, retry discovery with `./setup find octopi --wait 300 --json` or use its private IP.
+If OctoPrint responds, confirm the device and use inspection for a managed Pi. For other installations offer browser handoff. A failed lookup alone does not mean a card needs rewriting. For a Pi that is already set up or still booting, retry discovery with `./setup find octopi --wait 300 --json` or use its private IP.
 
 **For a new installation**, run this command once on the user's Mac with a visible desktop. Wi-Fi is the default.
 
@@ -43,7 +45,27 @@ If OctoPrint responds, show the URL and ask the user to confirm the device. Stop
 ./setup
 ```
 
-Read [JSON events](#reading-the-stream) from stdout. Keep the process running through `waiting` events and tell the user which local permission or physical action is needed. The user approves the exact card in macOS. Never collect passwords in chat, automate approval or restart an installation after a timeout. After ejection, guide the user through moving the card and powering on the Pi. Report success only for the stages actually verified.
+Read [JSON events](#reading-the-stream) from stdout. Keep the process running through `waiting` events and tell the user which local permission or physical action is needed. The user approves the exact card in macOS. Never collect passwords in chat, automate approval or restart an installation after a timeout. After ejection, guide the user through moving the card and powering on the Pi. After successful discovery, follow the `onboard` next action with the same hostname. Report success only for the stages actually verified.
+
+## OctoPrint onboarding
+
+Use the Mac that prepared the card, with a visible desktop and Apple Command Line Tools. The default hostname is `octopi`. Add `--hostname workshop` to any command below for a Pi named workshop. Do not add `.local`.
+
+```sh
+./setup inspect --json
+./setup onboard
+```
+
+1. **Inspect first.** Inspection uses the existing SSH profile with strict host verification. It reads the OctoPrint page and wizard state without reading Keychain or changing settings. A login screen can mean a partially finished setup. When login is required and the wizard is closed, leave the existing setup alone.
+2. **Follow the event.** If `next_action` is `onboard` and the user requested setup, run the second command. For a previously unknown host, `verify_ssh` allows local fingerprint review during onboarding. Compare with an independent trusted source. Stop on `host_key_changed`, cancellation or uncertainty. Never approve a dialog for the user.
+3. **Review on the Mac.** Authenticate locally, read the safety and support notices and approve the choices yourself. Leave both password fields empty to generate a unique password or enter one locally. SpoolUp saves the OctoPrint `admin` login in Keychain before creating the account. This is separate from the Pi’s Linux login. For unanswered settings it enables internet checks and the plugin blocklist and disables anonymous tracking. Setup skips backup restoration and leaves the printer, camera and software updates alone. Cancel if you need to restore a backup.
+4. **Verify the result.** Only `octoprint_configured: true` confirms the onboarding run verified the account, settings and wizard completion. The printer is still unconfigured. After interruption, inspect again. Resume only with the matching saved login. Never guess passwords, replace accounts or run concurrent setup sessions.
+
+SpoolUp targets OctoPrint 2.0.3 on the Pi’s loopback port 5000. It uses a private SSH forward, session cookies and CSRF protection. It requests logout after setup and keeps no administrator API key. Unexpected required wizards or unsupported versions need browser review.
+
+**Browser access.** Run `./setup open` to launch the default browser over a temporary loopback SSH forward. Keep that process running until the user closes the tab and ends the connection in the Mac dialog. Run `./setup credentials` separately when requested to reveal the saved login locally after Mac authentication. Never capture the dialog or ask for a password in chat. Browser autofill is not provided. The Keychain item is named **SpoolUp OctoPrint — octopi** for the default host. A password changed in OctoPrint is not synced back. Plain HTTP discovery addresses do not protect passwords.
+
+**Changed SSH identity.** A previous installation may have used the same name. A changed key can also mean the wrong device. Stop and check the physical Pi and hostname. Compare the current host fingerprint with a trusted record or obtain it independently, for example from the Pi’s own trusted console with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` for an Ed25519 key. A Linux computer can also read that public key from the powered-off Pi’s root filesystem mounted read-only. The Mac’s SpoolUp client key identifies the Mac, not the Pi. A network scan alone cannot establish trust. Only after independent verification should the owner authorize replacing the specific stale SSH entry. Never disable verification, automatically remove keys or rewrite the card.
 
 ## Run the wizard
 
@@ -63,6 +85,10 @@ Use `./setup` in place of `spoolup` below, or run `source .venv/bin/activate` to
 | `spoolup find octopi --wait 300` | Wait up to five minutes for OctoPrint | Portable |
 | `spoolup find 192.168.1.20` | Check a specific private IP once | Portable |
 | `spoolup check` | Inspect Imager and the card without writing | macOS |
+| `spoolup inspect --json` | Read first-run state over previously trusted SSH | Installation Mac |
+| `spoolup onboard` | Initialize or resume OctoPrint with local approval | Installation Mac |
+| `spoolup open` | Open a temporary browser tunnel | Installation Mac |
+| `spoolup credentials` | Show the saved login locally | Installation Mac |
 | `spoolup ssh` | Connect to the only managed Pi without entering a username | Installation Mac |
 | `spoolup install` | Same as `spoolup`. Also accepts the original `install --agent` syntax | macOS |
 | `spoolup status --json` | Check for OctoPrint at octopi.local | Portable |
@@ -78,7 +104,7 @@ The current writer requires a built-in Mac SD reader, a writable card of at leas
 2. Choose **Use Current Wi-Fi** to import this Mac’s network and go directly to installation review. Choose **Customize Setup** to change the hostname, use Ethernet, or enter Wi-Fi details manually. The optional macOS helper needs Apple Command Line Tools on first use. Allow Location Services for the network name, then confirm the displayed network before Keychain access. If the name or saved password is unavailable, fill in the missing fields. The wizard suggests a country from your Mac’s region. Change the suggested Wi-Fi country if the Pi will operate elsewhere. Use 2.4 GHz for a Pi 3B. Select Ethernet from the network list, or leave the Wi-Fi name blank in inline mode. Passwords are hidden.
 3. Verify the card label, size and identifier. **Approval erases every partition.** Choose **Erase & Install** once to approve that card. **Back** is focused by default. In the inline CLI use y to confirm or Enter to cancel. Imager requests access to the selected disk using macOS authorization without registering a background helper. Approve only that card. Manual network entry avoids the optional Location and Keychain prompts. macOS may still request separate privacy permissions. Do not remove it during writing or verification.
 4. After confirmed ejection, insert the card into the powered-off Pi, connect Ethernet if selected and power it on. In the inline CLI, press Enter to wait or type `skip` to finish later. The full-screen wizard waits automatically. Choose **Troubleshoot** to enter an IP address or **Finish later** to leave. First boot can take several minutes.
-5. Confirm the detected address belongs to the Pi before opening the browser. The OctoPrint wizard handles web credentials and printer setup. A login screen may mean an existing installation.
+5. Confirm the detected address belongs to the Pi before opening the browser. Use `spoolup onboard` for account setup or continue in OctoPrint through a trusted connection. A login screen may mean an existing installation.
 
 ## Agent mode
 
@@ -133,7 +159,7 @@ spoolup status workshop --json
 spoolup status workshop --json --check-ssh
 ```
 
-Use `--check-ssh` only after the user verifies the host fingerprint. It runs a no-op through the managed SSH profile, requires an already trusted host key and never accepts a new or changed key. It does not authenticate the HTTP page. Installation never opens an SSH session automatically.
+Use `--check-ssh` only after the user verifies the host fingerprint. It runs a no-op through the managed SSH profile, requires an already trusted host key and never accepts a new or changed key. It does not authenticate the HTTP page. The imaging command ends at discovery. The agent continues with a separate onboarding command using SSH.
 
 ## SSH for local agents
 

@@ -41,6 +41,11 @@ def discover(host, wait, lookup, *, installed=False, check_ssh=False):
         emit("complete", url=f"http://{address}/", identity_verified=False,
              ssh_verified=True, next_action="confirm_device", page=result)
         return 0
+    if installed:
+        emit("complete", url=f"http://{address}/", identity_verified=False,
+             next_action="onboard", guidance="Continue with spoolup onboard --hostname "
+             + host.removesuffix(".local") + ". No printer needed.", page=result)
+        return 0
     emit("complete", url=f"http://{address}/", identity_verified=False,
          next_action="confirm_device", page=result)
     return 0

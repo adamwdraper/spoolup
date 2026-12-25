@@ -64,6 +64,8 @@ class AgentTests(unittest.TestCase):
         events = self.cli("--network", "ethernet", "--hostname", "studio", "--wait", "0")
         self.network.assert_not_called()
         self.assertEqual(events[-1]["url"], "http://studio.local/")
+        self.assertEqual(events[-1]["next_action"], "onboard")
+        self.assertIn("--hostname studio", events[-1]["guidance"])
 
     def test_wifi_default_and_progress(self):
         def write(image, target, script, approval, report):

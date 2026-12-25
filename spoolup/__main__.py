@@ -283,6 +283,16 @@ def main(argv=None):
             cmd.add_argument("--country", help="Two-letter Wi-Fi country for agent setup")
             cmd.add_argument("--card-wait", type=int, help="Seconds to wait for a card (default 300)")
             cmd.add_argument("--wait", type=int, help="Seconds to wait for first boot (default 300)")
+    onboarding = {
+        "inspect": "Inspect first-run state over trusted SSH without changing setup",
+        "onboard": "Set up OctoPrint on an existing managed Pi without a printer",
+        "credentials": "Reveal the saved administrator login locally on this Mac",
+        "open": "Open OctoPrint through a temporary SSH tunnel",
+    }
+    for name, description in onboarding.items():
+        cmd = commands.add_parser(name, help=description)
+        cmd.add_argument("--hostname", default="octopi", help="Managed hostname without .local")
+        cmd.add_argument("--json", action="store_true", help="JSON Lines (default)")
     ssh = commands.add_parser(
         "ssh", help="Use this computer’s managed key for an installed Pi"
     )
@@ -301,6 +311,10 @@ def main(argv=None):
         parser.error("--check-ssh requires --json")
     if args.wizard and args.action is not None:
         parser.error("Use --wizard without a subcommand")
+    if args.action in onboarding:
+        from . import onboarding as setup_flow
+
+        return setup_flow.run(args)
     if args.action == "install":
         if args.inline or args.plain:
             if args.agent or args.json or any(value is not None for value in (
