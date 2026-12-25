@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import access
+from . import access, report
 
 
 class PairingError(ValueError):
@@ -97,7 +97,9 @@ def enroll(host, pending, pinned):
             ):
                 raise PairingError("Check the existing SSH identity before pairing.")
         access.publish(pinned, entry)
+        report.changed("partial")
     pending.unlink()
+    report.changed("partial")
 
 
 def options(host, *, allow_pairing=False):

@@ -2,6 +2,7 @@ import contextlib
 import copy
 import io
 import json
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -29,6 +30,7 @@ class Server:
         self.script = None
         self.hello = "M110 N0"
         self.fail = False
+        self.connection_poll = []
 
     def request(self, path, payload=None):
         if payload is not None:
@@ -48,6 +50,11 @@ class Server:
                 raise AssertionError(path)
             return {}
         if path == "/api/connection":
+            if self.connection_poll and self.commands and self.commands[-1][0] == path:
+                observed = self.connection_poll.pop(0)
+                if isinstance(observed, Exception):
+                    raise observed
+                return {"current": {"state": observed}}
             return dict(current=self.current, options={"connectors": [
                 dict(connector="serial", parameters=dict(port=[DEVICE["port"]], baudrate=[115200]))]})
         if path == "/api/printerprofiles":
@@ -96,6 +103,50 @@ class PrinterTests(unittest.TestCase):
         result = self.cli("configure", "--preset", "prusa-mk25s", "--dry-run")
         self.assertEqual(result["preview"]["volume"]["height"], 200)
         self.login.assert_not_called()
+
+    def test_usb_hints_are_candidates_only(self):
+        self.devices.return_value = [DEVICE, dict(DEVICE, port="/dev/ttyUSB2", usb_id="ffff:abcd")]
+        result = self.cli("detect")
+        known, unknown = result["candidates"]
+        self.assertEqual(result["next_action"], "select_printer")
+        self.assertIn("MK2.5", known["identification"]["possible_models"])
+        self.assertIn("MK2.5S", known["identification"]["possible_models"])
+        for device in (known, unknown):
+            self.assertNotIn("questions", device["identification"])
+            self.assertFalse(device["identification"]["exact_model_verified"])
+        self.assertIsNone(unknown["identification"]["family"])
+        self.assertNotIn("instance", unknown)
+        self.login.assert_not_called()
+
+    def test_stdin_matches_file_and_verifies_custom_geometry(self):
+        raw = json.dumps(dict(printer.PRUSA, model="Example", nozzle=0.6, width=225, heated_bed=False))
+        with tempfile.NamedTemporaryFile(mode="w") as fixture:
+            fixture.write(raw)
+            fixture.flush()
+            file_preview = self.cli("configure", "--profile", fixture.name, "--dry-run")
+        with patch("sys.stdin", io.StringIO(raw)):
+            self.assertEqual(self.cli("configure", "--profile", "-", "--dry-run"), file_preview)
+        self.login.assert_not_called()
+        with patch("sys.stdin", io.StringIO(raw)):
+            self.assertTrue(self.cli("configure", "--profile", "-")["created"])
+        for result in (self.cli("connect"), self.cli("verify")):
+            self.assertEqual(result["nozzle_diameter_mm"], 0.6)
+            self.assertEqual(result["build_volume_mm"], dict(width=225, depth=210, height=200))
+            self.assertFalse(result["heated_bed"])
+            self.assertFalse(result["printing_tested"])
+
+    def test_bad_stdin_stops_before_login(self):
+        raw = json.dumps(printer.PRUSA)
+        for invalid in ("", "fixture-private", raw + raw, raw + " " * 4097,
+                        '{"nozzle":0.6,' + raw[1:], json.dumps(dict(printer.PRUSA, width=-1))):
+            with patch("sys.stdin", io.StringIO(invalid)):
+                self.assertEqual(self.cli("configure", "--profile", "-", code=2)["action"], "check_profile")
+        with patch("sys.stdin") as terminal:
+            terminal.isatty.return_value = True
+            self.assertEqual(self.cli("configure", "--profile", "-", code=2)["action"], "check_profile")
+            terminal.read.assert_not_called()
+        self.login.assert_not_called()
+        self.assertFalse(self.api.commands)
 
     def test_missing_ambiguous_wrong_usb(self):
         self.devices.return_value = []
@@ -157,7 +208,12 @@ class PrinterTests(unittest.TestCase):
     def test_unknown_outcome_no_retry(self):
         self.configure()
         self.api.fail = True
-        self.assertEqual(self.cli("connect", code=2)["action"], "verify")
+        result = self.cli("connect", code=2)
+        self.assertEqual(result["action"], "verify")
+        self.assertEqual(result["outcome"], "uncertain")
+        self.assertFalse(result["error"]["retryable"])
+        self.assertEqual(result["verification"]["connection"], "unknown")
+        self.assertNotIn("suggested_command", result)
         self.assertEqual(len(self.api.commands), 2)
 
     def test_failed_readiness(self):
@@ -181,6 +237,74 @@ class PrinterTests(unittest.TestCase):
         self.api.profiles = {"other": {"id": "other", "default": True}}
         self.assertEqual(self.cli("configure", "--preset", "prusa-mk25s", code=2)["action"], "review_default")
         self.assertEqual(self.api.commands, [])
+
+    def test_offline_is_expected_before_connecting(self):
+        result = self.configure()
+        self.assertTrue(result["profile_verified"])
+        self.assertEqual(result["connection_state"], "Offline")
+        self.assertEqual(result["verification"]["connection"], "untested")
+        self.assertEqual(result["verification"]["communication"], "untested")
+        result = self.cli("verify", code=2)
+        self.assertEqual(result["connection_state"], "Offline")
+        self.assertEqual(result["verification"]["communication"], "untested")
+        self.assertEqual(result["action"], "connect")
+        self.assertEqual(len(self.api.commands), 1)
+
+    def test_serial_detection_polling_without_reconnection(self):
+        self.configure()
+        self.login.reset_mock()
+        self.api.connection_poll = ["Offline", "Detecting", "Detecting serial connection",
+                                    "Detecting serial connection", "Connecting"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["printer", "connect", "--jsonl"]), 0)
+        events = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([e["connection_state"] for e in events if "connection_state" in e],
+                         ["Offline", "Detecting", "Detecting serial connection", "Connecting", "Operational"])
+        self.assertTrue(events[-1]["communication_verified"])
+        self.assertEqual(len(self.api.commands), 2)
+        self.approve.assert_called_once()
+        self.login.assert_called_once_with("octopi")
+
+    def test_poll_error_and_busy_states_stop_safely(self):
+        self.configure()
+        for state in ("Error", "Offline after error", "Printing", "fixture-private"):
+            with self.subTest(state=state):
+                self.api.current = {"state": "Offline"}
+                self.api.commands.clear()
+                self.api.connection_poll = [state]
+                before = len(self.api.commands)
+                result = self.cli("connect", code=2)
+                self.assertEqual(len(self.api.commands), before + 1)
+                self.assertFalse(result["error"]["retryable"])
+                self.assertEqual(result["verification"]["communication"], "untested")
+                if state in ("Error", "Offline after error"):
+                    self.assertEqual(result["connection_state"], state)
+                    self.assertEqual(result["verification"]["connection"], "failed")
+                    self.assertEqual(result["outcome"], "failed")
+                else:
+                    self.assertEqual(result["connection_state"], "busy_or_error")
+                    self.assertEqual(result["outcome"], "uncertain")
+
+    def test_poll_read_failure_retains_last_observation(self):
+        self.configure()
+        self.api.connection_poll = ["Detecting serial connection", TimeoutError("fixture-private")]
+        result = self.cli("connect", code=2)
+        self.assertEqual(result["connection_state"], "Detecting serial connection")
+        self.assertEqual(result["outcome"], "uncertain")
+        self.assertEqual(result["action"], "verify")
+        self.assertEqual(len(self.api.commands), 2)
+
+    def test_pending_offline_timeout_is_uncertain(self):
+        self.configure()
+        self.api.connection_poll = ["Offline"]
+        with patch("spoolup.printer.time.monotonic", side_effect=[0, 0, 1, 61]):
+            result = self.cli("connect", code=2)
+        self.assertEqual(result["connection_state"], "Offline")
+        self.assertEqual(result["verification"]["connection"], "unknown")
+        self.assertEqual(result["outcome"], "uncertain")
+        self.assertFalse(result["error"]["retryable"])
+        self.assertEqual(len(self.api.commands), 2)
 
     def test_connection_timeout(self):
         self.configure()

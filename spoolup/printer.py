@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import access, agent, health, onboarding, pairing, portable
+from . import access, agent, health, onboarding, pairing, portable, report
 from .transport import Intervention, Session, tunnel
 
 
@@ -24,13 +24,12 @@ def add_commands(commands):
     ):
         cmd = subs.add_parser(op, help=help_text)
         cmd.add_argument("--hostname", default="octopi")
-        cmd.add_argument("--json", action="store_true", help="JSON Lines (default)")
         if op != "detect":
             cmd.add_argument("--port", help="Select a detected /dev/ttyACM or /dev/ttyUSB device")
         if op == "configure":
             choice = cmd.add_mutually_exclusive_group(required=True)
             choice.add_argument("--preset", choices=["prusa-mk25s"])
-            choice.add_argument("--profile", help="Local JSON file with reviewed printer specifications")
+            choice.add_argument("--profile", help="Reviewed JSON profile file or - for piped JSON on stdin")
             cmd.add_argument("--dry-run", action="store_true", help="Preview without changing OctoPrint")
         if op == "verify":
             cmd.add_argument("--health-only", action="store_true",
@@ -88,8 +87,21 @@ def devices(host):
     return found
 
 
+def candidate(device):
+    """Public hints only. A USB controller cannot confirm the installed upgrades."""
+    result = {k: device[k] for k in ("port", "usb_id", "manufacturer", "product") if k in device}
+    prusa = device["usb_id"] == PRUSA_USB
+    result["identification"] = {
+        "family": "Original Prusa i3 MK2" if prusa else None,
+        "possible_models": ["MK2", "MK2S", "MK2.5", "MK2.5S"] if prusa else [],
+        "exact_model_verified": False,
+    }
+    return result
+
+
 def select(host, port):
     found = devices(host)
+    report.observe(pi_identity="verified")
     matches = [d for d in found if port is None or d["port"] == port]
     if len(matches) != 1:
         raise Intervention("select_printer", "Run printer detect and select exactly one device with --port.")
@@ -98,9 +110,11 @@ def select(host, port):
 
 @contextlib.contextmanager
 def login(host):
+    report.observe(octoprint="unknown")
     with tunnel(host) as endpoint:
         api = Session(endpoint)
         api.request("/login/")
+        report.observe(octoprint="verified")
         agent.emit("waiting", action="unlock_octoprint", guidance="Authenticate on the Mac to use the saved login.")
         password = onboarding.dialog(host, "printer")
         try:
@@ -120,16 +134,18 @@ def run(args):
         host = portable.hostname(args.hostname)
         if sys.platform != "darwin" or os.geteuid() == 0:
             return agent.required("use_installation_mac")
+        report.observe(pi_identity="unknown")
         if args.operation == "detect":
             candidates = devices(host)
+            report.observe(pi_identity="verified")
             if not candidates:
                 return agent.required("check_usb", guidance="Check printer power and the USB data cable.")
-            public = [{k: v for k, v in d.items() if k != "instance"} for d in candidates]
+            public = [candidate(d) for d in candidates]
             agent.emit("complete", candidates=public, communication_verified=False,
-                       next_action="confirm_model" if len(public) == 1 else "select_printer",
-                       guidance="USB labels are hints. Confirm the model, upgrades and nozzle before configuring.")
+                       next_action="confirm_model" if len(public) == 1 else "select_printer")
             return 0
         device = select(host, args.port)
+        report.observe(pi_identity="verified")
         return handle(args, device)
     except Intervention as exc:
         return agent.required(exc.args[0], guidance=exc.args[1])
@@ -174,17 +190,45 @@ def read_spec(args, device):
         if device["usb_id"] != PRUSA_USB:
             raise Intervention("confirm_model", "The USB controller does not match this preset.")
         return PRUSA
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError
+        return fields
+
     try:
-        with open(args.profile, encoding="utf-8") as source:
-            raw = source.read(4097)
-            if len(raw) > 4096:
+        if args.profile == "-":
+            if sys.stdin is None or sys.stdin.isatty():
                 raise ValueError
-            return json.loads(raw)
-    except (OSError, ValueError):
-        raise Intervention("check_profile", "Check the local printer profile JSON file.")
+            raw = sys.stdin.read(4097)
+        else:
+            with open(args.profile, encoding="utf-8") as source:
+                raw = source.read(4097)
+        if len(raw) > 4096:
+            raise ValueError
+        return json.loads(raw, object_pairs_hook=unique_fields)
+    except (OSError, ValueError, RecursionError):
+        raise Intervention("check_profile", "Provide one reviewed JSON profile (up to 4096 characters) "
+                           "by file or pipe it to --profile -.") from None
 
 
 def checked_profile(api, device):
+    report.observe(printer_profile="unknown")
+    try:
+        profile = validate_default(api, device)
+    except Intervention as exc:
+        if exc.args[0] in PROFILE_ERRORS:
+            report.observe(printer_profile="failed")
+        raise
+    report.observe(printer_profile="verified")
+    return profile
+
+
+PROFILE_ERRORS = {"configure", "profile_mismatch", "check_profile"}
+
+
+def validate_default(api, device):
     profiles = api.request("/api/printerprofiles")["profiles"]
     defaults = [p for p in profiles.values() if p.get("default") is True]
     if len(defaults) != 1 or not defaults[0]["id"].startswith("spoolup-"):
@@ -208,8 +252,15 @@ def recheck(host, device):
         raise Intervention("device_changed", "The USB device changed. Detect and review again.")
 
 
-def offline(api, device):
+def read_connection(api):
+    report.observe(connection="unknown")
     connection = api.request("/api/connection")
+    report.connection(connection["current"]["state"])
+    return connection
+
+
+def offline(api, device):
+    connection = read_connection(api)
     if connection["current"]["state"] != "Offline":
         raise Intervention("check_connection", "OctoPrint is not offline. Verify the existing connection. Do not reconnect.")
     serial = next((c["parameters"] for c in connection["options"]["connectors"]
@@ -229,8 +280,10 @@ def configure(api, host, device, profile):
         recheck(host, device)
         offline(api, device)
         agent.emit("progress", stage="saving_printer_profile")
-        api.request("/api/printerprofiles", {"basedOn": "_default", "profile": dict(profile, default=True)})
+        with report.mutation():
+            api.request("/api/printerprofiles", {"basedOn": "_default", "profile": dict(profile, default=True)})
     if checked_profile(api, device) != profile:
+        report.observe(printer_profile="failed")
         raise Intervention("profile_mismatch", "Check the default printer profile. Existing profiles were preserved.")
     agent.emit("complete", profile_verified=True, created=created, model=profile["model"],
                profile_id=profile["id"], next_action="connect" if created else "verify")
@@ -296,7 +349,7 @@ def safe_settings(api):
 
 
 def connect(api, args, device, profile):
-    current = api.request("/api/connection")["current"]
+    current = read_connection(api)["current"]
     if current["state"] == "Operational":
         return verify(api, args.hostname, device, profile)
     serial = offline(api, device)
@@ -311,37 +364,64 @@ def connect(api, args, device, profile):
     approve_connection(args.hostname, device, profile, rate)
     recheck(args.hostname, device)
     if checked_profile(api, device) != profile:
+        report.observe(printer_profile="failed")
         raise Intervention("profile_mismatch", "The default profile changed. Review it before connecting.")
     safe_settings(api)
     if offline(api, device) != serial:
         raise Intervention("check_port", "Connection options changed. Detect again.")
     agent.emit("progress", stage="connecting_printer")
+    report.connection("Unknown")
+    report.changed("uncertain")
     try:
         api.request("/api/connection", dict(command="connect", connector="serial",
                     parameters=dict(port=device["port"], baudrate=rate),
                     printerProfile=profile["id"], save=False))
     except Exception:
         raise Intervention("verify", "Connection outcome unknown. Run printer verify without reconnecting.") from None
+    wait_for_connection(api)
+    report.changed("partial")
+    return verify(api, args.hostname, device, profile)
+
+
+def wait_for_connection(api):
+    """Observe the single approved request. Never resend it, even on timeout."""
     deadline = time.monotonic() + 60
+    last = None
     while time.monotonic() < deadline:
-        state = api.request("/api/connection")["current"]["state"]
+        try:
+            state = read_connection(api)["current"]["state"]
+        except Exception:
+            raise Intervention("verify", "Connection status unavailable. Verify without reconnecting.") from None
         if state == "Operational":
-            return verify(api, args.hostname, device, profile)
-        if state not in ("Offline", "Connecting", "Detecting"):
+            return
+        if state in report.CONNECTION_ERRORS:
+            report.changed("failed")
+            raise Intervention("check_printer", "OctoPrint reported a connection error. Do not reconnect automatically.")
+        if state not in ("Offline", "Unknown", *report.CONNECTING):
+            raise Intervention("verify", "Unexpected or busy printer state. Verify without reconnecting.")
+        # Offline immediately after the POST can be a stale snapshot.
+        report.observe(connection="unknown")
+        if state != last:
+            agent.emit("progress", stage="connecting_printer", connection_state=state)
+            last = state
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             break
-        time.sleep(2)
-    raise Intervention("verify", "Connection not confirmed. Check OctoPrint and run printer verify. Do not reconnect automatically.")
+        time.sleep(min(2, remaining))
+    raise Intervention("verify", "Connection confirmation timed out. Verify without reconnecting.")
 
 
 def active(api, device, profile):
-    state = api.request("/api/connection")["current"]
+    state = read_connection(api)["current"]
     if state["state"] == "Offline":
         raise Intervention("connect", "OctoPrint is offline. Use printer connect when idle and safe.")
     if state["state"] != "Operational":
         raise Intervention("check_printer", "Printer is busy, connecting or reporting an error. Leave the connection unchanged.")
     if (state["connector"] != "serial" or state["parameters"].get("port") != device["port"]
             or state["profile"] != profile["id"]):
+        report.observe(connection="failed")
         raise Intervention("connection_mismatch", "OctoPrint is using a different port or profile. Do not disconnect automatically.")
+    report.observe(connection="verified")
     return state["parameters"].get("baudrate")
 
 
@@ -395,6 +475,7 @@ def verify(api, host, device, profile, before=None):
     rate = active(api, device, profile)
     if before is None:
         before = health.check(remote, host, device)
+    report.observe(communication="unknown")
     agent.emit("progress", stage="checking_temperatures")
     temperatures = readings(api, profile["heatedBed"])
     info = firmware(api)
@@ -402,11 +483,15 @@ def verify(api, host, device, profile, before=None):
     health.compare(before, snapshot)
     recheck(host, device)
     if checked_profile(api, device) != profile or active(api, device, profile) != rate:
+        report.observe(connection="failed")
         raise Intervention("connection_changed", "Profile or connection changed during verification.")
     latest = api.request("/api/printer")
     idle(latest)
     check_targets(latest["temperature"], temperatures)
     result = dict(health=snapshot, communication_verified=True, operational=True, idle=True,
+               nozzle_diameter_mm=profile["extruder"]["nozzleDiameter"],
+               build_volume_mm={k: profile["volume"][k] for k in ("width", "depth", "height")},
+               heated_bed=profile["heatedBed"],
                profile_verified=True, model=profile["model"], port=device["port"],
                baudrate=rate if type(rate) is int else None, temperatures_c=temperatures,
                firmware=info, url=f"http://{host}.local/", printing_tested=False)

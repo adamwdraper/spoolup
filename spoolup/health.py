@@ -95,8 +95,8 @@ def summarize(data):
 
 
 def check(remote, host, device):
-    tty = device["port"].removeprefix("/dev/")
-    if not re.fullmatch(r"tty(?:ACM|USB)[0-9]+", tty):
+    tty = device["port"].removeprefix("/dev/") if device else "no-selected-device"
+    if device and not re.fullmatch(r"tty(?:ACM|USB)[0-9]+", tty):
         raise ValueError("Invalid device")
     try:
         data = json.loads(remote(host, PROBE.replace("@TTY@", tty)))

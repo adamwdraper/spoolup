@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import agent, portable
+from . import agent, portable, report as evidence
 from .transport import Intervention, Session, tunnel
 
 
@@ -82,11 +82,14 @@ def configure(api, host, create):
     agent.emit("waiting", action="approve_account_setup",
                guidance="Review setup on your Mac. Keep passwords out of chat.")
     password = dialog(host, "create" if create else "resume")
+    if create and password:
+        evidence.changed("partial")
     if not password or (create and not first_run(api)) or needs_account(wizard(api)[0]) != create:
         raise Intervention("inspect_again", "Setup changed. Inspect again before continuing.")
     if create:
         agent.emit("progress", stage="creating_administrator")
-        api.request("/plugin/corewizard/acl", {"user": "admin", "pass1": password, "pass2": password})
+        with evidence.mutation():
+            api.request("/plugin/corewizard/acl", {"user": "admin", "pass1": password, "pass2": password})
     else:
         api.request("/login/")  # Fetch a fresh CSRF cookie for resumption.
     try:
@@ -106,7 +109,8 @@ def configure(api, host, create):
         expected = {"server": desired, "plugins": {"tracking": {"enabled": enabled}}}
         if any(type(v["enabled"]) is not bool for v in desired.values()) or type(enabled) is not bool:
             raise ValueError
-        api.request("/api/settings", expected)
+        with evidence.mutation():
+            api.request("/api/settings", expected)
         verify_settings(api, expected)
         details, tracking = wizard(api)
         if tracking or any(details[k]["required"] for k in ("acl", "onlinecheck", "pluginblocklist")):
@@ -114,7 +118,8 @@ def configure(api, host, create):
         if not first_run(api):
             raise Intervention("inspect_again", "Setup changed. Inspect again.")
         agent.emit("progress", stage="finishing_wizard")
-        api.request("/api/setup/wizard", {"handled": ["corewizard", "tracking"]})
+        with evidence.mutation():
+            api.request("/api/setup/wizard", {"handled": ["corewizard", "tracking"]})
         verify_settings(api, expected)
         if first_run(api) or wizard(api)[1] or api.request("/api/currentuser")["name"] != "admin":
             raise Intervention("verify_setup", "Review the installation in OctoPrint.")
@@ -129,6 +134,54 @@ def verify_settings(api, expected):
         for key, value in values.items():
             if actual[section][key]["enabled"] is not value["enabled"]:
                 raise Intervention("review_settings", "A saved preference could not be verified.")
+
+
+def inspect_api(api):
+    report = dict(identity_verified=True)
+    try:
+        fresh = first_run(api)
+    except Intervention as error:
+        if error.args[0] != "login_required":
+            raise
+        # An interrupted first run also redirects to login after ACL creation.
+        # Only the still-open wizard allows anonymous inspection at this point.
+        try:
+            details, tracking = wizard(api)
+        except Intervention as denied:
+            if denied.args[0] != "login_required":
+                raise
+            return dict(report, login_required=True)
+        if needs_account(details):
+            raise Intervention("review_login", "Unexpected login screen. Review in OctoPrint.")
+        report.update(first_run=True, login_required=True)
+    else:
+        report.update(version="2.0.3", first_run=fresh)
+        if not fresh:
+            return report
+        details, tracking = wizard(api)
+    return dict(report, administrator_needed=needs_account(details), tracking_choice_needed=tracking)
+
+
+def setup(host, *, inspect=False):
+    """Return verified facts so standalone and fresh setup share a single trust path."""
+    evidence.observe(pi_identity="unknown")
+    if not inspect:
+        agent.emit("progress", stage="verifying_device")
+    with tunnel(host, askpass=None if inspect else helper()) as endpoint:
+        evidence.observe(pi_identity="verified", octoprint="unknown")
+        api = Session(endpoint)
+        details = inspect_api(api)
+        evidence.observe(octoprint="verified")
+        if not details.get("first_run"):
+            reason = "Login required." if details.get("login_required") else "First run already ended."
+            return dict(details, next_action="open", guidance=reason + " Existing setup left unchanged.")
+        if inspect:
+            return dict(details, next_action="onboard")
+        configure(api, host, details["administrator_needed"])
+        return dict(identity_verified=True, first_run=False, octoprint_configured=True,
+                    credentials="macos_keychain", printer_setup="pending", next_action="printer_detect",
+                    username="admin", url=f"http://{host}.local/",
+                    guidance="Use HTTP only on a trusted network.")
 
 
 def run(args):
@@ -160,51 +213,9 @@ def run(args):
                     pass
             agent.emit("complete", tunnel_closed=True)
             return 0
-        inspect = args.action == "inspect"
-        if not inspect:
-            agent.emit("progress", stage="verifying_device",
-                       guidance="Checking that this is the Pi prepared by this Mac.")
-        with tunnel(host, askpass=None if inspect else helper()) as endpoint:
-            api = Session(endpoint)
-            report = dict(identity_verified=True)
-            try:
-                fresh = first_run(api)
-            except Intervention as error:
-                if error.args[0] != "login_required":
-                    raise
-                # An interrupted first run also redirects to login after ACL creation.
-                # Only the still-open wizard allows anonymous inspection at this point.
-                try:
-                    details, tracking = wizard(api)
-                except Intervention as denied:
-                    if denied.args[0] != "login_required":
-                        raise
-                    agent.emit("complete", **report, login_required=True,
-                               next_action="open", guidance="Login required. Existing setup left unchanged.")
-                    return 0
-                if needs_account(details):
-                    raise Intervention("review_login", "Unexpected login screen. Review in OctoPrint.")
-                report.update(first_run=True, login_required=True)
-            else:
-                report.update(version="2.0.3", first_run=fresh)
-                if not fresh:
-                    agent.emit("complete", **report, next_action="open",
-                               guidance="First run already ended. Existing setup left unchanged.")
-                    return 0
-                details, tracking = wizard(api)
-            create = needs_account(details)
-            if inspect:
-                agent.emit("complete", **report, administrator_needed=create,
-                           tracking_choice_needed=tracking, next_action="onboard",
-                           guidance="Run spoolup onboard on the installation Mac. No printer needed.")
-                return 0
-            configure(api, host, create)
-            agent.emit("complete", identity_verified=True, first_run=False,
-                       octoprint_configured=True, credentials="macos_keychain",
-                       printer_setup="pending", next_action="printer_detect", username="admin", url=url,
-                       guidance="Tell the user their OctoPrint username is admin. For printer setup run spoolup printer detect. Open the .local address "
-                                "on a trusted network. The password is saved in Mac Keychain.")
-            return 0
+        result = setup(host, inspect=args.action == "inspect")
+        agent.emit("complete", **result)
+        return 0
     except Intervention as exc:
         return agent.required(exc.args[0], guidance=exc.args[1])
     except KeyboardInterrupt:

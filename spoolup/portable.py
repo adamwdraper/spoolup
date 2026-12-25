@@ -82,6 +82,9 @@ def address(name):
     return str(ip)
 
 
+UNRECOGNIZED_PAGE = "No recognized OctoPrint page"
+
+
 def identify(page):
     page = page.lower()
     if b"data-octoprint-version=" in page and b"octoprint-container" in page:
@@ -96,6 +99,12 @@ def inspect(name):
     try:
         conn.request("GET", "/")
         response = conn.getresponse()
+        if response.status == 302 and response.getheader("Location", "").startswith("/login/?"):
+            # Configured OctoPrint redirects anonymous clients. Probe only a
+            # fixed path on the original host, never a server-supplied URL.
+            conn.close()
+            conn.request("GET", "/login/")
+            response = conn.getresponse()
         if response.status == 200:
             return identify(response.read(4 * 1024 * 1024))
     finally:

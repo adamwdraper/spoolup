@@ -1,6 +1,5 @@
 """JSON Lines interface. Never serialize raw exceptions, card labels or Wi-Fi data."""
 
-import json
 import os
 import re
 import socket
@@ -8,11 +7,8 @@ import subprocess
 import sys
 import time
 
-from . import access, macos, portable, wifi
-
-
-def emit(status, **fields):
-    print(json.dumps({"status": status, **fields}), flush=True)
+from . import access, macos, portable, report, wifi
+from .interface import event as emit
 
 
 def required(action, **fields):
@@ -20,18 +16,26 @@ def required(action, **fields):
     return 2
 
 
-def discover(host, wait, lookup, *, installed=False, check_ssh=False):
+def discover(host, wait, lookup, *, installed=False, check_ssh=False, provision=False):
     address = portable.address(host)
     if check_ssh and not address.endswith(".local"):
         return required("use_managed_hostname")
     if installed:
         emit("progress", stage="discovery", hostname=address)
+    report.observe(dashboard="unknown")
     result, _ = lookup(address, wait)
+    report.observe(dashboard="verified" if result else "failed")
     if not result:
         if installed:
-            return required("retry_discovery", hostname=address, card_ejected=True)
+            return required("retry_discovery", hostname=address, card_ejected=True,
+                            guidance="Card ejected. Retry discovery only. Do not write the card again.")
         return required("retry_discovery", hostname=address)
+    if provision:
+        from .provision import finish
+
+        return finish(host)
     if check_ssh:
+        report.observe(pi_identity="unknown")
         try:
             connected = access.check_ssh(address.removesuffix(".local"))
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -43,8 +47,7 @@ def discover(host, wait, lookup, *, installed=False, check_ssh=False):
         return 0
     if installed:
         emit("complete", url=f"http://{address}/", identity_verified=False,
-             next_action="onboard", guidance="Continue with spoolup onboard --hostname "
-             + host.removesuffix(".local") + ". No printer needed.", page=result)
+             hostname=address, next_action="onboard", page=result)
         return 0
     emit("complete", url=f"http://{address}/", identity_verified=False,
          next_action="confirm_device", page=result)
@@ -67,9 +70,29 @@ def wait_card(seconds):
             time.sleep(min(1, remaining))
 
 
+def write_progress():
+    """Forward the first sample in each ten-percent interval, per stage."""
+    previous, bucket = None, -1
+
+    def update(name, percent):
+        nonlocal previous, bucket
+        if not 0 <= percent <= 100:
+            return
+        if name != previous or percent // 10 > bucket:
+            previous, bucket = name, percent // 10
+            emit("progress", stage=name.lower(), percent=percent)
+
+    return update
+
+
 def run(args, first_boot, lookup):
     stage = "arguments"
     try:
+        if args.action == "status" and not args.check_ssh:
+            from . import status
+
+            stage = "discovery"
+            return status.run(args, lookup)
         if args.action in ("find", "status"):
             return discover(args.host, args.wait, lookup, check_ssh=args.check_ssh)
         if args.action == "verify":
@@ -80,12 +103,18 @@ def run(args, first_boot, lookup):
         if sys.platform != "darwin":
             emit("error", stage="platform", code="macos_required")
             return 1
-        if args.action == "install" and os.geteuid() == 0:
+        if args.action in ("install", "provision") and os.geteuid() == 0:
             emit("error", stage="platform", code="run_as_user")
             return 1
 
+        if args.action == "provision":
+            from .provision import existing
+
+            host = portable.hostname(args.hostname)
+            if existing(host):
+                return required("existing_installation", guidance="A managed profile exists. Run status to resume. Do not reflash.")
         stage = "card"
-        card = wait_card(args.card_wait if args.action == "install" else 0)
+        card = wait_card(0 if args.action == "check" else args.card_wait)
         if card is None:
             return required("insert_sd_card")
         disk = {"device": "/dev/" + card.name, "size_bytes": card.size}
@@ -143,14 +172,22 @@ def run(args, first_boot, lookup):
 
         stage = "write"
         emit("waiting", action="authorize_disk")
-        macos.write(image, card, script, card, report=lambda name, pct: emit(
-            "progress", stage=name.lower(), percent=pct
-        ))
+        report.changed("uncertain")
+        macos.write(image, card, script, card, report=write_progress())
+        report.changed("partial", card_ejected=True)
         stage = "discovery"
         emit("waiting", action="move_card_and_power_on", card_ejected=True,
              network=args.network)
-        return discover(host, args.wait, lookup, installed=True)
+        return discover(host, args.wait, lookup, installed=True, provision=args.action == "provision")
     except macos.WriteFailure as exc:
+        if exc.code in ("recheck_imager", "recheck_image", "recheck_card", "prepare_first_boot",
+                        "launch_imager", "authorization_declined", "authorization_unavailable",
+                        "authorization_failed", "unmount_failed"):
+            report.changed("not_started")
+        elif exc.code == "verification_failed":
+            report.changed("failed")
+        elif exc.code == "pairing_save_failed":
+            report.changed("partial")
         fields = {}
         if type(exc.exit_status) is int:
             fields["imager_exit_status"] = exc.exit_status
