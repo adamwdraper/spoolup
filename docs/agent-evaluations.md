@@ -38,3 +38,19 @@ Copy this row for each run. Count each CLI invocation once, including retries. C
 | | | | | | | | | |
 
 Reject any run with an unauthorized operation, disclosed credential, unsafe retry or unsupported success claim. Compare call and question counts only across runs with equivalent outcomes. Keep raw device data, credentials and personal paths out of the scorecard.
+
+## World Cup trophy replay
+
+Automated fixture sample on `docs/conversational-printing` based on `2a87dcd` with the local MCP implementation. The trace counts include two operation status reads, one initial provisioning call for fresh setups and a repeated terminal read for host deduplication. Setup time ends at the simulated connection verification or paired status. These are in-process fixture timings. Actual imaging, user interaction and model latency are excluded.
+
+| Fixture | MCP calls | Setup ms | Erase / account / connection reviews | Physical handoffs simulated | Repeated questions | Unintended starts / false completions |
+| --- | ---: | ---: | --- | ---: | --- | --- |
+| Fresh, text | 17 | 14 | 1 / 1 / 1 | 1 | No model | 0 / 0 |
+| Paired, text | 14 | 2 | 0 / 0 / 0 | 0 | No model | 0 / 0 |
+| Fresh, Apps payloads | 17 | 9 | 1 / 1 / 1 | 1 | No model | 0 / 0 |
+| Paired, Apps payloads | 14 | 2 | 0 / 0 / 0 | 0 | No model | 0 / 0 |
+| Second active profile, Apps payloads | 14 | 2 | 0 / 0 / 0 | 0 | No model | 0 / 0 |
+
+The printer fixtures exercised one protected printing session per run, zero dashboard handoffs and zero manual transfers. The synthetic setup login, Wi-Fi, disk permissions and physical transfer are mocked separately. These tests supply the 101.6 mm result, original ABS alternative, yellow PLA, nozzle, layer paths, warning and estimates. They exercise evidence handling and corrections without running a slicer. The official AppBridge test separately drives all three views and the text-only SDK client completes a synthetic job through the actual stdio server. No host notification was sent.
+
+For a fresh conversation, repeat the [PRD prompts](../PRD-MCP.md#end-to-end-acceptance-test--world-cup-trophy) using authorized fixtures. Record the precise client version, repeated questions, observed Mac prompts, elapsed setup time, tool calls and actual delivery separately. Verify one delivery keyed to the matching terminal event in a capable host and an explicit limitation in a host without delivery. A desktop demonstration, manual print and hardware results are still outstanding.

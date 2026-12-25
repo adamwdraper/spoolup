@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from contextvars import ContextVar
 
 from . import access, agent, health, onboarding, pairing, portable, report
 from .transport import Intervention, Session, tunnel
@@ -108,8 +109,17 @@ def select(host, port):
     return matches[0]
 
 
-@contextlib.contextmanager
+SESSION = ContextVar("approved_session", default=None)
+
+
 def login(host):
+    if SESSION.get() is not None:
+        return SESSION.get()(host)
+    return new_login(host)
+
+
+@contextlib.contextmanager
+def new_login(host):
     report.observe(octoprint="unknown")
     with tunnel(host) as endpoint:
         api = Session(endpoint)
@@ -123,6 +133,8 @@ def login(host):
                 raise Intervention("check_login", "Check the OctoPrint administrator on the Mac.")
             if onboarding.first_run(api):
                 raise Intervention("onboard", "Finish OctoPrint setup first.")
+            api.user_session = user.get("session")
+            del password, user
             yield api
         finally:
             with contextlib.suppress(Exception):
@@ -198,7 +210,9 @@ def read_spec(args, device):
         return fields
 
     try:
-        if args.profile == "-":
+        if isinstance(args.profile, dict):
+            raw = json.dumps(args.profile)
+        elif args.profile == "-":
             if sys.stdin is None or sys.stdin.isatty():
                 raise ValueError
             raw = sys.stdin.read(4097)

@@ -1,8 +1,10 @@
 # Operating SpoolUp
 
+For MCP registration, print management and in-chat views, use the [conversational printing guide](mcp.md). The following CLI steps cover setup and verification only.
+
 ## Quick start for agents
 
-If the user gives you this repository and asks you to get their printer online, use the [local checkout](../README.md#install-spoolup) on their Mac. Let the launcher prepare dependencies. The CLI includes agent support. No separate skill or service is required.
+If the user gives you this repository and asks you to get their printer online, use the [local checkout](../README.md#install-the-standalone-cli) on their Mac. Let the launcher prepare dependencies. The CLI includes agent support. No separate skill or service is required.
 
 **Start every onboarding request with one read-only check.** Use local network and built-in SD reader access on the Mac. Supply a known hostname or private IP if the user gave one.
 

@@ -97,7 +97,9 @@ def run(args, first_boot, lookup):
             return discover(args.host, args.wait, lookup, check_ssh=args.check_ssh)
         if args.action == "verify":
             stage = "image"
-            portable.prepare(args.image, notify=lambda _: None)
+            from .interface import SINK
+            portable.prepare(args.image, notify=lambda msg: SINK.get() and emit(
+                "progress", stage="download" if msg.startswith("Downloading") else "image"))
             emit("complete", image_verified=True)
             return 0
         if sys.platform != "darwin":
