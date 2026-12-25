@@ -201,8 +201,8 @@ def run(args):
             configure(api, host, create)
             agent.emit("complete", identity_verified=True, first_run=False,
                        octoprint_configured=True, credentials="macos_keychain",
-                       printer_setup="deferred", next_action="open", username="admin", url=url,
-                       guidance="Tell the user their OctoPrint username is admin. Open the .local address "
+                       printer_setup="pending", next_action="printer_detect", username="admin", url=url,
+                       guidance="Tell the user their OctoPrint username is admin. For printer setup run spoolup printer detect. Open the .local address "
                                 "on a trusted network. The password is saved in Mac Keychain.")
             return 0
     except Intervention as exc:

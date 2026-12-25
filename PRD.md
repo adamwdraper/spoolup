@@ -1,6 +1,6 @@
 # SpoolUp · CLI prototype
 
-**Goal** — One conversation guides a maker from a blank card or a managed Pi to a verified OctoPrint login and completed first run. Require no installed agent skill, plugin or Pi service beyond the existing OctoPi software. Users with an existing Pi can run `spoolup find` separately.
+**Goal** — One conversation guides a maker from a blank card or a managed Pi to an authenticated OctoPrint installation and verified communication with an idle printer. Require no installed agent skill, plugin or Pi service beyond the existing OctoPi software. Users with an existing Pi can run `spoolup find` separately.
 
 ## Interface
 
@@ -18,12 +18,21 @@
 
 ## OctoPrint onboarding
 
-- Keep the printer disconnected. Use `inspect --json` with a managed, previously trusted SSH identity. Separate HTTP discovery from authenticated setup. Stop on changed identity, unexpected wizard requirements and unsupported versions.
+- Support both already-attached and unplugged printers. Use `inspect --json` with a managed, previously trusted SSH identity. Separate HTTP discovery from authenticated setup. Stop on changed identity, unexpected wizard requirements and unsupported versions.
 - On the installation Mac use `onboard` to open a private forward to OctoPrint 2.0.3. Require native owner authentication, local account approval and acknowledgment of safety and community support notices. Save the generated or locally chosen administrator password in Keychain before account creation. Never emit it. Resume using the saved account without replacing an existing user.
 - Enable online checks and plugin blocking and decline anonymous tracking for unanswered choices. Preserve previous choices. Leave camera settings and printer profiles unchanged. Defer updates and skip restore with user review. Verify administrator access, persisted preferences and first-run completion. Request logout. Do not issue persistent agent keys.
 - Pair each new card via a fresh shared secret and an authenticated SSH host public key. Generate the host private key on the Pi. Preserve existing pairing state until Imager confirms a verified write. Publish the new secret before checking ejection. Paired SSH sessions must trust only the managed host key, excluding system-wide trust files. Require no fingerprint dialog on successful pairing. Stop on missing proof or changed trust. Preserve legacy profiles.
 - Show the OctoPrint username `admin` during password selection and in the final onboarding event. Keep password display local via `credentials`. Default `open` to the Pi’s stable .local HTTP address on trusted networks and exit without a connection dialog. Offer encrypted browser access via `open --tunnel` until interrupted.
 - Before release, exercise SSH rejection, first trust, Mac authentication and cancellation, Keychain persistence, interrupted account creation, changed credentials, mandatory plugins, browser access and reruns on a real installation. A completed wizard says nothing about USB communication or print readiness.
+
+## Printer onboarding
+
+- Use the four `printer` commands over verified SSH. Detect Linux USB serial candidates without opening ports. With ambiguous evidence ask for model, modifications or a photo. Never infer a specific upgrade from a USB bridge.
+- Configure a reviewed single-nozzle rectangular profile from a stock MK2.5S preset or validated JSON. Support preview. Preserve original profiles, refuse conflicting defaults and read back saved settings. Keep secrets out of agent events.
+- Require a local, cancel-first confirmation before a new serial connection. Check availability, device identity, profile and connection scripts again after approval. Never disrupt an active job, automatically reconnect, send G-code, change firmware or initiate a print.
+- Verify the selected port, active profile, operational idle flags and fresh temperatures with inactive heater targets. Report recognized firmware when available. Physical calibration and first printing remain separate. Test swapped devices, cancellation, busy states, delayed readings, timeout, interrupted requests and real hardware before release.
+
+- Include read-only Pi health in verification. Report active power, throttling and temperature flags separately from recorded events. Check CPU temperature, free space on the OctoPrint filesystem, service state and USB port stability. Keep missing readings explicit. Active issues require attention even if communication succeeds. Historical-only warnings should not block verification.
 
 ## Repeatable local testing
 

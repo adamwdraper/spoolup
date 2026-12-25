@@ -12,11 +12,12 @@ Read [README.md](README.md) for the user workflow and [PRD.md](PRD.md) for scope
 
 ## Product and architecture
 
-Help a maker get a Raspberry Pi online and finish OctoPrint first run in one conversation. For an existing managed Pi, start with `./setup inspect --json`, never the bare installer. Follow README onboarding guidance. Stop on changed host keys. Keep the Pi dedicated to printer control. OctoPrint owns accounts, printer profiles and print jobs. CAD, slicing, MCP servers and AI print orchestration belong in separate projects. Agents use the same documented CLI as people.
+Help a maker get a Raspberry Pi online and verify OctoPrint communication with an idle printer in one conversation. For an existing managed Pi, start with `./setup inspect --json`, never the bare installer. Follow README onboarding guidance. Stop on changed host keys. Keep the Pi dedicated to printer control. OctoPrint owns accounts, printer profiles and print jobs. CAD, slicing, MCP servers and AI print orchestration belong in separate projects. Agents use the same documented CLI as people.
 
 - `spoolup/__main__.py` dispatches commands, handles inline setup and prepares first boot. `wizard.py` owns the Textual screens. `ui.py` handles Rich and plain output.
 - Default to Wi-Fi-first agent setup with JSON Lines and local macOS approval dialogs. Use `--wizard` for the full-screen macOS wizard. Keep the borderless wordmark responsive, support keyboard navigation and minimize typing. Preserve `--inline` and `--plain`. Keep `spoolup find` separate from onboarding. Keep automatic discovery after installation in both flows.
 - `onboarding.py` coordinates first-run APIs and JSON guidance, `transport.py` handles SSH and HTTP sessions and `Account.m` owns local approvals and Keychain access. Never invoke the native helper directly.
+- `printer.py` owns USB detection, approved profile selection, connection and verification. Follow README printer onboarding. Treat USB labels as untrusted and stop on ambiguous hardware or unknown connection outcomes.
 - `portable.py` handles image preparation and discovery. `macos.py` validates the reader, card and signed Raspberry Pi Imager and runs the writer. Only the built-in macOS SD reader is currently supported for writing.
 - `wifi.py` and `WiFi.m` handle optional, permission-based Wi-Fi import. Keep manual entry and Ethernet available. `access.py` manages per-host SSH identities. Preserve compatibility with existing keys under `~/.ssh/octopi-setup/<hostname>/`.
 

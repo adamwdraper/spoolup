@@ -287,6 +287,9 @@ def main(argv=None):
             cmd.add_argument("--country", help="Two-letter Wi-Fi country for agent setup")
             cmd.add_argument("--card-wait", type=int, help="Seconds to wait for a card (default 300)")
             cmd.add_argument("--wait", type=int, help="Seconds to wait for first boot (default 300)")
+    from . import printer
+
+    printer.add_commands(commands)
     onboarding = {
         "inspect": "Inspect first-run state over trusted SSH without changing setup",
         "onboard": "Set up OctoPrint on an existing managed Pi without a printer",
@@ -318,6 +321,8 @@ def main(argv=None):
         parser.error("--check-ssh requires --json")
     if args.wizard and args.action is not None:
         parser.error("Use --wizard without a subcommand")
+    if args.action == "printer":
+        return printer.run(args)
     if args.action in onboarding:
         from . import onboarding as setup_flow
 
