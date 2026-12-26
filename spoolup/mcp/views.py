@@ -18,7 +18,7 @@ from .setup import HOST, NUMBER, TEXT, obj
 MIME = "text/html;profile=mcp-app"
 RESOURCES = [
     {"uri": "ui://spoolup/" + name, "name": "SpoolUp " + name, "mimeType": MIME}
-    for name in ("preview", "transfer", "monitor")
+    for name in ("preview", "transfer", "monitor", "setup")
 ]
 
 
@@ -32,10 +32,13 @@ def resource(uri):
             def read(name):
                 return Path(__file__).with_name(name).read_text()
 
+            scripts = [read("bridge.js"), read("app.js")]
+            if item["uri"] == "ui://spoolup/setup":
+                scripts.append(read("setup.js"))
             html = (
                 read("app.html")
                 .replace("VIEW_NAME", item["uri"].split("/")[-1])
-                .replace("APP_CODE", read("bridge.js") + "\n" + read("app.js"))
+                .replace("APP_CODE", "\n".join(scripts))
             )
             return {
                 "uri": uri,

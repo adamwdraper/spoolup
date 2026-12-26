@@ -11,7 +11,25 @@ import subprocess
 import tempfile
 import urllib.request
 import zipfile
+from contextvars import ContextVar
 from pathlib import Path
+
+# Scoped to the current setup invocation. Other clients keep their usual copy path.
+DOWNLOAD_PROGRESS = ContextVar("download_progress", default=None)
+
+
+def copy_download(response, out):
+    progress = DOWNLOAD_PROGRESS.get()
+    if progress is None:
+        return shutil.copyfileobj(response, out)
+    total = response.headers.get("Content-Length", "")
+    total = int(total) if total.isdecimal() and int(total) > 0 else None
+    received = 0
+    while chunk := response.read(1024 * 1024):
+        out.write(chunk)
+        received += len(chunk)
+        progress(received, total)
+
 
 BUILD = "1.1.0-2.0.3-20261208112840"
 NAME = f"octopi-{BUILD}.img"
@@ -52,7 +70,7 @@ def prepare(path=None, notify=print):
             urllib.request.urlopen(URL, timeout=90) as response,
             archive.open("wb") as out,
         ):
-            shutil.copyfileobj(response, out)
+            copy_download(response, out)
         notify("Preparing OctoPi…")
         with zipfile.ZipFile(verify(archive, ZIP_HASH)) as z:
             raw = Path(tmp) / NAME

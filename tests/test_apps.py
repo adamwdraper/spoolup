@@ -36,6 +36,12 @@ window.onmessage=e=>{
    r.captured_at=new Date().toISOString()
    meta.snapshot='AA=='
   }
+  if(name==='operation_status' && result.setup_tool) {
+   if(window.delay)return
+   if(params.arguments.operation_id!==result.operation_id)throw Error("Wrong operation")
+   push({id,result:{structuredContent:result,isError:!!result.error}})
+   return
+  }
   if(name==='operation_status')Object.assign(r,{sent:calls.length,total:10,phase,received:phase!=='sending',verified:phase==='verified'})
   if(name==='start_print')r.observed=true
   push({id,result:{structuredContent:r,_meta:meta,isError:!!r.error}})
@@ -82,6 +88,56 @@ class Apps(unittest.TestCase):
 
     def times(self, name):
         return self.page.evaluate("name=>calls.filter(c=>c[0]===name).map(x=>x[1])", name)
+
+    def test_setup_progress(self):
+        self.open("setup", dict(setup_tool="provision", operation_id="setup-id", phase="queued"))
+
+        def update(**fields):
+            self.page.evaluate("x=>Object.assign(result,x)", fields)
+            self.advance(1000)
+
+        update(phase="progress", event={"stage": "download"}, download_bytes=2500000,
+               download_total=10000000)
+        self.assertIn("25%", self.f.inner_text("#measure"))
+        update(phase="waiting", event={"action": "approve_erase"})
+        self.assertIn("permanently erases", self.f.inner_text("#hint"))
+        self.assertTrue(self.f.locator("#meter").is_hidden())
+        for stage in ("writing", "verifying"):
+            update(phase="progress", event={"stage": stage, "percent": 100})
+            self.assertEqual(self.f.inner_text("#measure"), "100%")
+            self.assertIn("Leave the card", self.f.inner_text("#hint"))
+        update(event={"stage": "discovery"}, setup_steps=["verifying", "move_card_and_power_on", "discovery"])
+        self.assertIn("powered-off Pi", self.f.inner_text("#hint"))
+        self.f.locator("summary").click()
+        self.assertIn("safely ejected", self.f.inner_text("#steps"))
+        update(phase="waiting", event={"action": "approve_account_setup"})
+        self.assertNotIn("powered-off", self.f.inner_text("#hint"))
+        update(phase="complete", event={"octoprint_configured": True, "candidates": [{}]})
+        self.assertEqual(self.f.inner_text("#step"), "OctoPrint configured")
+        count = len(self.times("operation_status"))
+        self.advance(5000)
+        self.assertEqual(len(self.times("operation_status")), count)
+        self.assertTrue(self.page.evaluate("calls.every(c=>c[0]==='operation_status')"))
+
+    def test_setup_stale_teardown_and_cancel(self):
+        self.open("setup", dict(setup_tool="connect_printer", operation_id="setup-id",
+                                phase="waiting", event={"action": "approve_printer_connection"}))
+        self.assertIn("reset", self.f.inner_text("#hint"))
+        self.page.evaluate("window.delay=true")
+        self.advance(2500)
+        self.assertIn("Stale", self.f.inner_text("#status"))
+        self.assertFalse(self.f.inner_text("#hint"))
+        self.page.evaluate("push({id:55,method:'ui/resource-teardown'})")
+        self.advance(0)
+        count = len(self.times("operation_status"))
+        self.advance(15000)
+        self.assertEqual(len(self.times("operation_status")), count)
+        self.open("setup", dict(setup_tool="install_image", operation_id="setup-id", phase="queued"))
+        self.page.evaluate("Object.assign(result,{phase:'failed',error:{code:'cancelled'},event:{status:'cancelled'}})")
+        self.advance(1000)
+        self.assertEqual(self.f.inner_text("#step"), "Cancelled")
+        self.advance(5000)
+        self.assertEqual(len(self.times("operation_status")), 2)
 
     def test_transfer(self):
         self.open("transfer", {"operation_id": "cccccccc", "phase": "queued"})
@@ -216,6 +272,21 @@ class Apps(unittest.TestCase):
             f = page.frames[1]
             f.wait_for_selector("h1")
             return page, f
+
+        from unittest.mock import patch
+        from spoolup.mcp import setup
+
+        def dispatch_setup(*args):
+            setup.interface.event("progress", stage="connecting_printer")
+            setup.interface.event("complete", communication_verified=True)
+
+        with patch.object(setup.cli, "dispatch", side_effect=dispatch_setup) as run:
+            initial = fixture.call("connect_printer", request_id="synthetic-connection")
+            p, f = show("setup", initial)
+            f.get_by_text("Printer communication verified").wait_for()
+            self.assertIn("unconfirmed", f.inner_text("#hint"))
+            run.assert_called_once()
+            p.evaluate("bridge.teardownResource({})")
 
         preview = fixture.call(
             "preview_print",

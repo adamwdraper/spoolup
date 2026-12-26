@@ -313,17 +313,17 @@ class Trophy(unittest.TestCase):
                 )
                 steps = []
                 installed = self.r.call(
-                    "provision", {"host": "demo", "request_id": runtime.token()}, steps.append
+                    "provision", {"host": "demo", "request_id": runtime.token(), "background": False}, steps.append
                 )
                 self.assertTrue(installed["event"]["octoprint_configured"])
                 self.assertIn("move_card_and_power_on", [s["event"].get("action") for s in steps])
                 self.assertTrue(
                     self.call(
-                        "configure_printer", preset="prusa-mk25s", request_id=runtime.token()
+                        "configure_printer", preset="prusa-mk25s", request_id=runtime.token(), background=False
                     )["event"]["profile_verified"]
                 )
                 self.assertTrue(
-                    self.call("connect_printer", request_id=runtime.token())["event"][
+                    self.call("connect_printer", request_id=runtime.token(), background=False)["event"][
                         "communication_verified"
                     ]
                 )

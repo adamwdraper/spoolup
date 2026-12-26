@@ -240,7 +240,10 @@ class Runtime:
                 base.pop("host")
                 return {**base, **failure("invalid_host")}
         op = token()
-        bg = args.get("background") or name == "upload_file"
+        live = name in setup.LIVE
+        if live:
+            base["setup_tool"] = name
+        bg = args.get("background", live) or name == "upload_file"
         snapshot = dict(base, operation_id=op, outcome="partial", phase="queued")
         if bg:
             if len(self.operations) >= 256:
@@ -255,7 +258,14 @@ class Runtime:
         def update(data):
             nonlocal snapshot
             if "event" in data:
-                data = dict(data, phase=data["event"]["status"])
+                event = data["event"]
+                data = dict(data, phase=event["status"])
+                if live:
+                    # Preserve short handoffs between polls without retaining event payloads.
+                    step = event.get("action") or event.get("stage")
+                    steps = snapshot.get("setup_steps", [])
+                    if step and steps[-1:] != [step]:
+                        data["setup_steps"] = [*steps, step][-48:]
             elif name == "upload_file":
                 snapshot = {k: v for k, v in snapshot.items() if k != "event"}
             if name == "upload_file" and data.get("phase") != snapshot.get("phase"):
@@ -306,6 +316,8 @@ class Runtime:
             finally:
                 interface.SINK.reset(sink)
             final = {**base, **result, "observed_at": now()}
+            if live:
+                final["setup_steps"] = snapshot.get("setup_steps", [])
             if bg:
                 final.update(
                     operation_id=op,

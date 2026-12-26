@@ -84,6 +84,7 @@ class Foundation(unittest.TestCase):
                     args.update(request_id=runtime.token())
                 if name == "configure_printer":
                     args.update(preset="prusa-mk25s")
+                args["background"] = False
                 updates = []
                 result = self.r.call(name, args, updates.append)
                 self.assertIsNone(result["error"], (name, result))
@@ -92,7 +93,7 @@ class Foundation(unittest.TestCase):
                 Draft202012Validator(self.r.tools[name]["outputSchema"]).validate(result)
 
     def test_restart(self):
-        args = {"host": "demo", "request_id": "same-request"}
+        args = {"host": "demo", "request_id": "same-request", "background": False}
         with patch.object(setup, "run", return_value={}) as op:
             self.r.call("provision", args)
             other = runtime.Runtime(self.r.root)
@@ -155,7 +156,7 @@ class Foundation(unittest.TestCase):
         results = {r["id"]: r["result"] for r in map(json.loads, p.stdout.splitlines())}
         self.assertEqual(results[0]["supportedVersions"][0], server.MODERN)
         self.assertEqual(len(results[1]["tools"]), len(self.r.tools))
-        self.assertEqual(len(results[2]["resources"]), 3)
+        self.assertEqual(len(results[2]["resources"]), 4)
         self.assertTrue(results[3]["isError"])
         self.assertTrue(all(r["resultType"] == "complete" for r in results.values()))
 
@@ -201,6 +202,31 @@ class Foundation(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertEqual(events.finished[events.latest]["terminal"], "completed")
 
+    def test_setup_download(self):
+        import io
+
+        for name in setup.LIVE:
+            self.assertEqual(self.r.tools[name]["_meta"]["ui"]["resourceUri"], "ui://spoolup/setup")
+        self.assertNotIn("_meta", self.r.tools["operation_status"])
+
+        def dispatch(*args):
+            setup.interface.event("progress", stage="download")
+            for headers in ({}, {"Content-Length": "8"}):
+                stream = io.BytesIO(b"download")
+                stream.headers = headers
+                sink = io.BytesIO()
+                setup.portable.copy_download(stream, sink)
+                self.assertEqual(sink.getvalue(), b"download")
+            setup.interface.event("complete", image_verified=True)
+
+        updates = []
+        with patch.object(setup.cli, "dispatch", side_effect=dispatch):
+            result = self.r.call("verify_image", {"background": False}, updates.append)
+        self.assertEqual([u["download_total"] for u in updates[1:]], [None, 8])
+        self.assertEqual(updates[-1]["download_bytes"], 8)
+        self.assertEqual(result["setup_steps"], ["download"])
+        self.assertIsNone(setup.portable.DOWNLOAD_PROGRESS.get())
+
     def test_background_does_not_replay(self):
         import threading
 
@@ -208,21 +234,23 @@ class Foundation(unittest.TestCase):
 
         def wait(runtime, name, args, update):
             update({"event": {"status": "waiting", "action": "move_card_and_power_on"}})
+            update({"event": {"status": "progress", "stage": "discovery"}})
             ready.set()
             finish.wait(2)
             return {}
 
         with patch.object(setup, "run", side_effect=wait) as op:
             ref = self.r.call(
-                "provision", {"host": "demo", "request_id": "one-only", "background": True}
+                "provision", {"host": "demo", "request_id": "one-only"}
             )["operation_id"]
             self.assertTrue(ready.wait(1))
             for _ in range(3):
-                self.assertEqual(
-                    self.r.call("operation_status", {"operation_id": ref})["phase"], "waiting"
-                )
+                status = self.r.call("operation_status", {"operation_id": ref})
+                self.assertEqual(status["phase"], "progress")
+                self.assertEqual(status["setup_steps"], ["move_card_and_power_on", "discovery"])
+                Draft202012Validator(self.r.tools["operation_status"]["outputSchema"]).validate(status)
             self.assertEqual(
-                self.r.call("provision", {"host": "demo", "request_id": "two-only"})["error"][
+                self.r.call("provision", {"host": "demo", "request_id": "two-only", "background": False})["error"][
                     "code"
                 ],
                 "busy",

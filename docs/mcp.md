@@ -7,7 +7,7 @@ When asked to install SpoolUp MCP from GitHub, do the following on the user's Ma
 1. Identify the active harness. Check for an existing registration with `codex mcp get spoolup` or `claude mcp get spoolup`. Reuse a working SpoolUp entry. If the name already points elsewhere, report the conflict before replacing it.
 2. Install the package in a dedicated environment using the commands below. Use a requested release or commit archive when specified. For a development build with unpublished changes, use the local instructions below instead.
 3. Run **only** the native registration command for the active harness. Register the absolute executable path so GUI clients can launch it independently of the shell environment.
-4. Check the entry with the same native `get` command. Verify MCP initialization and discovery through the client. Expect 27 tools including `get_status` and three UI resources when resource listing is supported. If the session requires a restart or folder trust, report registration separately from discovery. Stop here. Do not run a hardware check, request credentials or start setup as part of installation.
+4. Check the entry with the same native `get` command. Verify MCP initialization and discovery through the client. Expect 27 tools including `get_status` and four UI resources when resource listing is supported. If the session requires a restart or folder trust, report registration separately from discovery. Stop here. Do not run a hardware check, request credentials or start setup as part of installation.
 
 ### Install from GitHub
 
@@ -61,6 +61,17 @@ Use `codex mcp remove spoolup` or `claude mcp remove --scope user spoolup` in th
 
 For a separate **authorized print**, make the physical area ready, verify the active profile, material and slice, and avoid simultaneous control from other clients. Ask to upload the chosen revision. Expect receipt and hash verification before calling it transferred. Ask to print it or use Start in the view. Check the exact path, observed run and active state. Follow that run through a terminal event. Only request changes you intend to apply. A print can heat the printer and move axes. The existing setup and CLI commands never start prints.
 
+## Live setup in chat
+
+Try “Help me get my printer online using SpoolUp MCP. Show setup progress as we go.” The initial status check is read-only and returns facts in chat. A confirmed fresh setup opens the setup view when the agent calls `provision` in a compatible host. Existing installations can start with individual operations. Each operation has its own view.
+
+- Watch the download byte count (and percentage when the server provides a total), image checks, local prompts, writing and verification. Expand **Setup activity** to review the stages seen so far. Cached images skip the download.
+- Approve only the intended card in the Mac dialog. Wait for **Card safely ejected** before moving it to the powered-off Pi. Even 100% verification alone is insufficient. The handoff stays visible during discovery.
+- Follow Pi identity checks, OctoPrint setup and USB detection. Profile configuration and connection are separate requests. Verified communication does not establish physical readiness.
+- The view reads `operation_status` once per second while visible. Closing it stops observation and leaves setup running. Keep the MCP server alive. If updates stop, ask the agent to check the same operation ID. Never resubmit a write or connection to refresh the view.
+
+The `ui://spoolup/setup` resource is linked to `verify_image`, `install_image`, `provision`, `onboard_octoprint`, `detect_printers`, `configure_printer`, `connect_printer` and `verify_printer`. These tools default to `background: true` so the view can open immediately. In all clients, follow the returned `operation_id` until phase `complete` or `failed` and inspect the outcome, error and event. Text-only callers can set `background: false` for a synchronous result with progress notifications.
+
 ## Tool guide
 
 Use `tools/list` for JSON input and output schemas, effects and local interactions. The server implements [MCP discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/discover) and the older initialize handshake. Setup tools call the [same operations](onboarding.md#command-reference) in process. Inputs use underscores instead of flag hyphens and `host` for a hostname. Only status and discovery accept a private IP. Give each managed Pi a distinct hostname.
@@ -69,7 +80,7 @@ Use `tools/list` for JSON input and output schemas, effects and local interactio
 | --- | --- |
 | `get_status`, `find_printer_host` | Start with live evidence. Use optional authenticated status for profile and connection details. |
 | `check_setup`, `verify_image` | Check prerequisites, media or the pinned image. |
-| `install_image`, `provision` | Short install through discovery or a confirmed fresh card through approved account setup, USB scan and health. Use `background: true` during long waits. Preserve exact-card approval and verified ejection. |
+| `install_image`, `provision` | Short install through discovery or a confirmed fresh card through approved account setup, USB scan and health. Preserve exact-card approval and verified ejection. |
 | `inspect_octoprint`, `onboard_octoprint` | Inspect or continue an authorized installation. Never reflash to resume. |
 | `detect_printers`, `configure_printer`, `connect_printer`, `verify_printer` | Confirm hardware. Pass a preset or reviewed profile object. Use `dry_run` for preview. A serial connection requires an idle, safe printer and native approval. |
 | `open_dashboard`, `close_dashboard`, `show_credentials`, `local_terminal` | Browser with optional SSH tunnel, tunnel closure, local login dialog, or visible wizard/managed SSH terminal. The agent gets no shell command argument or password. |
@@ -137,6 +148,6 @@ The first estimate describes the requested revision. The viewer centers STL geom
 | Python MCP client 1.30.0 | 2025-11-25 initialization, discovery, resources and synthetic trophy over stdio | No visual rendering in this client |
 | Direct JSON-RPC | 2026-07-28 server discovery and tool calls | Other modern clients |
 | Chromium 161.0.8219.4, Playwright 1.66.1 | [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/documents/Patterns.html) bridge 2.2.0, all views, synthetic Start, chat deduplication, snapshot and pause | Desktop host lifecycle, video unavailable |
-| Simulated clock in Chromium | 800 ms transfer interval, 5 s job and snapshot intervals, separate failures, stale state, expiry, hide, return, teardown and terminal stop | Wall-clock latency on real hardware |
+| Simulated clock in Chromium | 1 s setup polling, 800 ms transfer interval, 5 s job and snapshot intervals, separate failures, stale state, expiry, hide, return, teardown and terminal stop | Wall-clock latency on real hardware |
 
 These checks used fixtures. Desktop demonstrations, fresh agent conversations, actual notification delivery, physical provisioning, active OctoPrint and live prints remain separate manual checks. See the [evaluation scorecard](agent-evaluations.md) and [test instructions](development.md).

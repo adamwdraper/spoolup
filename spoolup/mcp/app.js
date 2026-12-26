@@ -82,6 +82,11 @@ function render(data) {
   stop();
   el("content").replaceChildren();
   resume = () => {};
+  if (view === "setup") {
+    text("host", data.host ?? "Local Mac");
+    statusMessage("");
+    return setupView(data);
+  }
   if (data.error) {
     statusMessage(data.error.code);
     return;

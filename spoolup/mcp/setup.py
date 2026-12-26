@@ -28,6 +28,13 @@ COMMANDS = {
     "show_credentials": "credentials",
 }
 WRITES = {"provision", "install_image", "onboard_octoprint", "configure_printer", "connect_printer"}
+LIVE = WRITES | {"verify_image", "detect_printers", "verify_printer"}
+PROGRESS = {
+    "setup_tool": {"enum": sorted(LIVE)},
+    "setup_steps": {"type": "array", "items": {"type": "string"}},
+    "download_bytes": {"type": "integer", "minimum": 0},
+    "download_total": {"type": ["integer", "null"]},
+}
 TEXT = {"type": "string", "minLength": 1, "maxLength": 1024}
 HOST = dict(TEXT, pattern=r"^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 ID = dict(TEXT, pattern=r"^[A-Za-z0-9_-]{8,96}$")
@@ -86,6 +93,12 @@ def tools(add):
                 [info["description"], info["requires"], info["effects"], info["local_interaction"]],
             )
         )
+        if name in LIVE:
+            fields["background"]["default"] = True
+            desc += (
+                " Returns a live setup operation by default. Follow operation_status until "
+                "complete or failed, including during local approvals. Never repeat the request."
+            )
         schema = obj(fields, required)
         if name == "configure_printer":
             schema["oneOf"] = [{"required": [k]} for k in ("profile", "preset")]
@@ -98,6 +111,8 @@ def tools(add):
             desc,
             schema,
             info["read_only"],
+            view="setup" if name in LIVE else None,
+            **(PROGRESS if name in LIVE else {}),
             event={"type": "object", "properties": interface.schema()["properties"]},
         )
     add(
@@ -127,6 +142,7 @@ def tools(add):
         bytes_per_second={"type": ["number", "null"]},
         eta_seconds={"type": ["number", "null"]},
         event={"type": "object"},
+        **PROGRESS,
     )
 
 
@@ -191,6 +207,10 @@ def run(runtime, name, args, emit):
         if event["status"] in ("progress", "waiting"):
             emit({"event": event})
 
+    def download(received, total):
+        emit({"download_bytes": received, "download_total": total})
+
+    progress = portable.DOWNLOAD_PROGRESS.set(download if name in LIVE else None)
     sink = interface.SINK.set(record)
     login = printer.SESSION.set(runtime.session)
     try:
@@ -201,6 +221,7 @@ def run(runtime, name, args, emit):
     finally:
         printer.SESSION.reset(login)
         interface.SINK.reset(sink)
+        portable.DOWNLOAD_PROGRESS.reset(progress)
     if not last:
         raise transport.Intervention("unknown_result")
     if last["status"] == "complete" and name in ("open_dashboard", "show_credentials"):
