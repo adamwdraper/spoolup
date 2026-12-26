@@ -81,6 +81,8 @@ Use the [onboarding guide](onboarding.md) as the reference for existing behavior
 
 From this checkout on the installation Mac, use `./reset-test` to preview or `./reset-test --apply` to review and approve the reset in a Mac dialog. No virtual environment is needed. Stop other SpoolUp runs first. Shut down the test Pi safely before removing its card or deleting its only login.
 
+- The developer reset also unregisters `spoolup` through the Codex CLI and removes the dedicated MCP environment installed by the [GitHub instructions](mcp.md#install-from-github). This affects all Codex chats on the Mac. Restart Codex after the reset. Unexpected registration targets or environment layouts stop the reset. Other clients manage their own registrations.
+- The saved OctoPi profile is what discovery reports as `installation.managed_profile` even when the Pi is unreachable. A preview alone leaves it in place. A reset cannot remove an actual dashboard on the network.
 - Add `--keep-image` for a faster rerun that still verifies the cached image.
 - Add `--hostname workshop` to target a different managed Pi. The default is `octopi`.
 - Approval permanently deletes the selected managed SSH identity, pairing records and saved OctoPrint admin login on the Mac. For legacy profiles it removes exact standalone hostname entries in the shared SSH trust file. Hashed or multi-host entries stay intact.

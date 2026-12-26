@@ -1,4 +1,6 @@
 import io
+import json
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -26,6 +28,9 @@ class ResetTests(unittest.TestCase):
                     patch.object(reset, "confirm", return_value=True)):
             ctx.start()
             self.addCleanup(ctx.stop)
+        self.codex = patch.object(reset.shutil, "which", return_value=None)
+        self.which = self.codex.start()
+        self.addCleanup(self.codex.stop)
         self.profile = access.directory("octopi")
         self.profile.mkdir(parents=True, mode=0o700)
         self.profile.parent.chmod(0o700)
@@ -79,6 +84,69 @@ class ResetTests(unittest.TestCase):
         self.assertTrue(self.image.exists())
         self.assertEqual(self.known.read_bytes(), original)
         self.assertFalse(self.profile.exists())
+
+    def mcp_fixture(self):
+        self.which.return_value = "codex"
+        self.mcp = self.home / ".local/share/spoolup/mcp"
+        (self.mcp / "bin").mkdir(parents=True)
+        (self.mcp / "pyvenv.cfg").touch()
+        (self.mcp / "bin/spoolup-mcp").touch()
+        self.command = str(self.mcp / "bin/spoolup-mcp")
+        self.removed = False
+
+    def native(self, cmd, **kwargs):
+        if cmd == ["codex", "mcp", "remove", "spoolup"]:
+            self.removed = True
+            return subprocess.CompletedProcess(cmd, 0)
+        self.assertEqual(cmd, ["codex", "mcp", "get", "spoolup", "--json"])
+        if self.removed:
+            return subprocess.CompletedProcess(cmd, 1, "", "No MCP server named 'spoolup' found.")
+        data = {"transport": {"type": "stdio", "command": self.command, "args": []}}
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(data), "")
+
+    def test_full_reset_clears_mcp_and_returns_to_first_contact(self):
+        from spoolup import provision, status
+
+        self.mcp_fixture()
+        access.publish(self.profile / "known_hosts", "fixture")
+        with patch.object(reset.subprocess, "run", side_effect=self.native):
+            reset.reset("octopi", False, False)
+            self.assertIn("Saved OctoPi profile", self.output.getvalue())
+            self.assertIn("registration in Codex", self.output.getvalue())
+            self.assertNotIn(self.command, self.output.getvalue())
+            reset.confirm.return_value = False
+            reset.reset("octopi", False, True)
+            self.assertFalse(self.removed)
+            self.assertTrue(self.mcp.exists() and provision.existing("octopi") and self.login)
+            reset.confirm.return_value = True
+            reset.reset("octopi", False, True)
+            self.assertTrue(self.removed)
+            self.assertFalse(self.mcp.exists() or provision.existing("octopi") or self.login)
+            self.assertTrue(self.other.exists())
+            facts = {"installation": {}}
+            status.managed("octopi", False, facts)
+            self.assertIs(facts["installation"]["managed_profile"], False)
+            reset.reset("octopi", False, True)
+            self.assertEqual(reset.confirm.call_count, 2)
+
+    def test_changed_registration_stops_before_deletion(self):
+        self.mcp_fixture()
+        def change(message):
+            self.command = "another-server"
+            return True
+        reset.confirm.side_effect = change
+        with patch.object(reset.subprocess, "run", side_effect=self.native), self.assertRaises(reset.Stop):
+            reset.reset("octopi", False, True)
+        self.assertFalse(self.removed)
+        self.assertTrue(self.mcp.exists() and self.profile.exists() and self.login)
+
+    def test_unexpected_environment_contents_are_preserved(self):
+        self.mcp_fixture()
+        (self.mcp / "personal").touch()
+        with self.assertRaises(reset.Stop):
+            reset.reset("octopi", False, True)
+        reset.confirm.assert_not_called()
+        self.assertTrue(self.mcp.exists() and self.login)
 
     def test_unexpected_profile_file(self):
         (self.profile / "other").touch()

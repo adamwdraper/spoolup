@@ -1,6 +1,7 @@
 """Developer-only macOS reset for repeated first-install tests."""
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -39,6 +40,29 @@ def keychain(host, operation):
     return result.returncode == 0
 
 
+def codex_registration(home):
+    """Identify only native SpoolUp registrations owned by this reset."""
+    codex = shutil.which("codex")
+    if not codex:
+        if (home / ".local/share/spoolup/mcp").exists():
+            raise Stop("Codex CLI unavailable. Check MCP registration before uninstalling.")
+        return None
+    result = subprocess.run([codex, "mcp", "get", "spoolup", "--json"],
+                            capture_output=True, text=True, timeout=15)
+    if result.returncode:
+        if "No MCP server named 'spoolup' found" in result.stderr:
+            return None
+        raise Stop("Could not check the Codex SpoolUp registration.")
+    config = json.loads(result.stdout)
+    transport = config.get("transport") if isinstance(config, dict) else None
+    commands = {str(root / "bin/spoolup-mcp") for root in
+                (home / ".local/share/spoolup/mcp", ROOT / ".venv")}
+    if (not isinstance(transport, dict) or transport.get("type") != "stdio"
+            or transport.get("command") not in commands or transport.get("args")):
+        raise Stop("Unrecognized Codex registration named spoolup. Review it manually.")
+    return codex, transport["command"]
+
+
 def plan(host, keep_image):
     home = Path.home()
     targets = {}
@@ -54,6 +78,18 @@ def plan(host, keep_image):
                                  check=True, capture_output=True)
         if tracked.stdout:
             raise Stop("A generated directory contains tracked files.")
+
+    mcp = home / ".local/share/spoolup/mcp"
+    check_path(mcp, home)
+    if mcp.exists():
+        markers = (mcp / "pyvenv.cfg", mcp / "bin/spoolup-mcp")
+        for marker in markers:
+            check_path(marker, home)
+        expected = {"bin", "include", "lib", "lib64", "share", "pyvenv.cfg", ".gitignore"}
+        if (mcp.stat().st_uid != os.getuid() or not all(p.is_file() for p in markers)
+                or any(p.name not in expected for p in mcp.iterdir())):
+            raise Stop("Unexpected files or layout in the dedicated SpoolUp MCP environment.")
+        targets[mcp] = "Dedicated SpoolUp MCP Python environment"
 
     cache = home / "Library/Caches"
     for folder, helper in (("local.octopi.setup", "OctoPi Wi-Fi.app"),
@@ -83,7 +119,7 @@ def plan(host, keep_image):
             if item.name not in PROFILE:
                 raise Stop("Unexpected files in the managed SSH profile.")
             access.check_owner(item)
-        targets[profile] = "Managed SSH key pair and pairing records"
+        targets[profile] = "Saved OctoPi profile (managed SSH key pair and pairing records)"
         # Only legacy profiles used the shared OpenSSH trust file.
         if not (profile / "known_hosts").exists() and not (profile / "pairing").exists():
             check_path(known, home)
@@ -96,7 +132,7 @@ def plan(host, keep_image):
                                 if line.split()[:1] != [name])
                 if kept != original:
                     edit = (known, original, kept)
-    return targets, edit, keychain(host, "find")
+    return targets, edit, keychain(host, "find"), codex_registration(home)
 
 
 def confirm(message):
@@ -114,8 +150,10 @@ def confirm(message):
 
 def reset(host, keep_image, apply):
     before = plan(host, keep_image)
-    targets, edit, login = before
+    targets, edit, login, registration = before
     labels = list(dict.fromkeys(targets.values()))
+    if registration:
+        labels.append("SpoolUp MCP registration in Codex")
     if edit:
         labels.append("Exact legacy SSH entry for " + host + ".local")
     if login:
@@ -135,6 +173,11 @@ def reset(host, keep_image, apply):
         return
     if plan(host, keep_image) != before:
         raise Stop("Test state changed during confirmation. Preview again.")
+    if registration:
+        subprocess.run([registration[0], "mcp", "remove", "spoolup"],
+                       check=True, capture_output=True, timeout=15)
+        if codex_registration(Path.home()):
+            raise Stop("Codex still lists SpoolUp. Local credentials and files were preserved.")
     if login and not keychain(host, "delete"):
         raise Stop("Keychain item changed. Preview again.")
     if edit:
@@ -153,7 +196,7 @@ def reset(host, keep_image, apply):
             path.unlink()
     if any(plan(host, keep_image)):
         raise Stop("Reset incomplete. Preview again.")
-    print("Local test reset verified.")
+    print(f"Local test reset verified. No saved profile or login for {host}.local.")
 
 
 def main():
