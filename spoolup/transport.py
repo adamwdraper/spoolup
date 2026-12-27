@@ -1,6 +1,7 @@
 """Private OpenSSH forward and a cookie session for the pinned OctoPrint server."""
 
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -10,6 +11,7 @@ import tempfile
 import time
 from http.cookies import SimpleCookie
 from pathlib import Path
+from urllib.parse import quote
 
 from . import access, pairing
 
@@ -101,33 +103,77 @@ class LocalConnection(http.client.HTTPConnection):
         self.sock.connect(self.endpoint)
 
 
+class ResponseError(Intervention):
+    def __init__(self, status):
+        self.status = status
+        super().__init__("check_octoprint", f"OctoPrint returned HTTP {status}. "
+                         "Inspect before resuming. Never repeat account creation manually.")
+
+
+MAX_SNAPSHOT = 8_000_000
+
+
 class Session:
     def __init__(self, endpoint):
         self.endpoint = endpoint
         self.cookies = SimpleCookie()
 
     def request(self, path, payload=None):
+        body = None if payload is None else json.dumps(payload)
+        return self._exchange(path, body, "application/json", (200, 204))
+
+    def revision(self, path):
+        headers = {"Host": "127.0.0.1:5000",
+                   "Cookie": "; ".join(f"{c.key}={c.coded_value}" for c in self.cookies.values())}
+        with contextlib.closing(LocalConnection(self.endpoint)) as conn:
+            conn.request("GET", "/downloads/files/local/" + quote(path), headers=headers)
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ResponseError(response.status)
+            digest = hashlib.sha256()
+            expected = response.length
+            total = 0
+            while chunk := response.read(131072):
+                total += len(chunk)
+                digest.update(chunk)
+            if not total or total != expected:
+                raise Intervention("invalid_download", "Could not verify the slice.")
+            return digest.hexdigest()
+
+    def snapshot(self):
+        return self._exchange("/downloads/camera/current", None, None, (200,), image=True)
+
+    def _exchange(self, path, body, content_type, success, *, image=False):
         headers = {"Host": "127.0.0.1:5000", "X-OctoPrint-Api-Version": "2.0.0",
-                   "Cookie": self.cookies.output(header="", sep=";").strip()}
-        body = None
-        if payload is not None:
+                   "Cookie": "; ".join(f"{c.key}={c.coded_value}" for c in self.cookies.values())}
+        if body is not None:
             headers["X-CSRF-Token"] = self.cookies["csrf_token_P5000"].value
-            headers["Content-Type"] = "application/json"
-            body = json.dumps(payload)
+            headers["Content-Type"] = content_type
         with contextlib.closing(LocalConnection(self.endpoint)) as conn:
             conn.request("GET" if body is None else "POST", path, body, headers)
             response = conn.getresponse()
             if path == "/" and response.status == 302 and response.getheader("Location", "").startswith("/login/?"):
                 raise Intervention("login_required", "OctoPrint requires an existing login. Use spoolup open.")
-            if path == "/api/setup/wizard" and payload is None and response.status == 403:
+            if path == "/api/setup/wizard" and body is None and response.status == 403:
                 raise Intervention("login_required", "An administrator login is required.")
-            if response.status not in (200, 204):
-                raise Intervention("check_octoprint", f"OctoPrint returned HTTP {response.status}. "
-                                   "Inspect before resuming. Never repeat account creation manually.")
+            if response.status not in success:
+                raise ResponseError(response.status)
             for key, value in response.getheaders():
                 if key.lower() == "set-cookie":
                     self.cookies.load(value)
-            data = response.read(4_000_000)
+            limit = MAX_SNAPSHOT if image else 4_000_000
+            # Bounded HTTPResponse.read(n) can return early on a broken socket
+            # without raising IncompleteRead, even with a declared Content-Length.
+            expected = response.length
+            data = response.read(limit + 1)
+            if len(data) > limit or (expected is not None and expected > limit):
+                raise Intervention("response_too_large", "Response exceeds the size limit. Check OctoPrint.")
+            if expected is not None and len(data) != expected:
+                raise http.client.IncompleteRead(b"", expected - len(data))
+            if image:
+                if response.getheader("Content-Type", "").split(";")[0].lower() != "image/jpeg":
+                    raise Intervention("invalid_snapshot", "Expected a JPEG snapshot.")
+                return data
             if path in ("/", "/login/"):
                 return data.decode()
             return json.loads(data) if data else {}

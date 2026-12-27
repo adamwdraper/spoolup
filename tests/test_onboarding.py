@@ -184,6 +184,7 @@ class TransportTests(unittest.TestCase):
         conn = MagicMock()
         response = conn.getresponse.return_value
         response.status = 200
+        response.length = 2
         response.getheaders.return_value = [("Set-Cookie", "csrf_token_P5000=fixture; Path=/")]
         response.read.return_value = b"{}"
         api = transport.Session("endpoint")

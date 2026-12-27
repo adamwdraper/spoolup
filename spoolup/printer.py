@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from contextvars import ContextVar
 
 from . import access, agent, health, onboarding, pairing, portable, report
 from .transport import Intervention, Session, tunnel
@@ -28,7 +29,7 @@ def add_commands(commands):
             cmd.add_argument("--port", help="Select a detected /dev/ttyACM or /dev/ttyUSB device")
         if op == "configure":
             choice = cmd.add_mutually_exclusive_group(required=True)
-            choice.add_argument("--preset", choices=["prusa-mk25s"])
+            choice.add_argument("--preset", choices=sorted(PRESETS))
             choice.add_argument("--profile", help="Reviewed JSON profile file or - for piped JSON on stdin")
             cmd.add_argument("--dry-run", action="store_true", help="Preview without changing OctoPrint")
         if op == "verify":
@@ -108,8 +109,17 @@ def select(host, port):
     return matches[0]
 
 
-@contextlib.contextmanager
+SESSION = ContextVar("approved_session", default=None)
+
+
 def login(host):
+    if SESSION.get() is not None:
+        return SESSION.get()(host)
+    return new_login(host)
+
+
+@contextlib.contextmanager
+def new_login(host):
     report.observe(octoprint="unknown")
     with tunnel(host) as endpoint:
         api = Session(endpoint)
@@ -123,6 +133,8 @@ def login(host):
                 raise Intervention("check_login", "Check the OctoPrint administrator on the Mac.")
             if onboarding.first_run(api):
                 raise Intervention("onboard", "Finish OctoPrint setup first.")
+            api.user_session = user.get("session")
+            del password, user
             yield api
         finally:
             with contextlib.suppress(Exception):
@@ -158,6 +170,7 @@ def run(args):
 
 PRUSA = dict(model="Original Prusa i3 MK2.5S", width=250, depth=210, height=200,
              nozzle=0.4, heated_bed=True, origin="lowerleft")
+PRESETS = {"prusa-mk25": dict(PRUSA, model="Original Prusa i3 MK2.5"), "prusa-mk25s": PRUSA}
 PRUSA_USB = "2c99:0001"
 
 
@@ -189,7 +202,7 @@ def read_spec(args, device):
     if args.preset:
         if device["usb_id"] != PRUSA_USB:
             raise Intervention("confirm_model", "The USB controller does not match this preset.")
-        return PRUSA
+        return PRESETS[args.preset]
 
     def unique_fields(pairs):
         fields = dict(pairs)
@@ -198,7 +211,9 @@ def read_spec(args, device):
         return fields
 
     try:
-        if args.profile == "-":
+        if isinstance(args.profile, dict):
+            raw = json.dumps(args.profile)
+        elif args.profile == "-":
             if sys.stdin is None or sys.stdin.isatty():
                 raise ValueError
             raw = sys.stdin.read(4097)

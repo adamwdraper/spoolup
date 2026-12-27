@@ -9,6 +9,7 @@ from itertools import combinations
 
 from . import report
 
+SINK = ContextVar("event_sink", default=None)
 VERSION = "2.0"
 EVENTS = ("progress", "waiting", "complete", "action_required", "error", "cancelled", "interrupted")
 OUTPUT = ContextVar("output", default=("arguments", "jsonl"))
@@ -56,6 +57,8 @@ def event(status, **fields):
     if not intermediate:
         code = fields.get("code") or fields.get("action") or status
         result.update(report.terminal(operation, status, code, fields))
+    if SINK.get() is not None:
+        return SINK.get()(result)
     stream = sys.stderr if style == "json" and intermediate else sys.stdout
     print(json.dumps(result, separators=(",", ":"), allow_nan=False), file=stream, flush=True)
 
