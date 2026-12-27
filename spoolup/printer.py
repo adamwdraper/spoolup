@@ -29,7 +29,7 @@ def add_commands(commands):
             cmd.add_argument("--port", help="Select a detected /dev/ttyACM or /dev/ttyUSB device")
         if op == "configure":
             choice = cmd.add_mutually_exclusive_group(required=True)
-            choice.add_argument("--preset", choices=["prusa-mk25s"])
+            choice.add_argument("--preset", choices=sorted(PRESETS))
             choice.add_argument("--profile", help="Reviewed JSON profile file or - for piped JSON on stdin")
             cmd.add_argument("--dry-run", action="store_true", help="Preview without changing OctoPrint")
         if op == "verify":
@@ -170,6 +170,7 @@ def run(args):
 
 PRUSA = dict(model="Original Prusa i3 MK2.5S", width=250, depth=210, height=200,
              nozzle=0.4, heated_bed=True, origin="lowerleft")
+PRESETS = {"prusa-mk25": dict(PRUSA, model="Original Prusa i3 MK2.5"), "prusa-mk25s": PRUSA}
 PRUSA_USB = "2c99:0001"
 
 
@@ -201,7 +202,7 @@ def read_spec(args, device):
     if args.preset:
         if device["usb_id"] != PRUSA_USB:
             raise Intervention("confirm_model", "The USB controller does not match this preset.")
-        return PRUSA
+        return PRESETS[args.preset]
 
     def unique_fields(pairs):
         fields = dict(pairs)

@@ -30,6 +30,11 @@ def check(client, directory):
     status = rpc("mcpServerStatus/list", serverName="spoolup")["data"][0]
     assert not status.get("toolsError"), status.get("toolsError")
     assert len(status["tools"]) == 27 and "provision" in status["tools"]
+    profile = status["tools"]["configure_printer"]["inputSchema"]
+    assert not {"oneOf", "anyOf"} & profile.keys()
+    assert "prusa-mk25" in profile["properties"]["preset"]["enum"]
+    assert "nozzle" in profile["properties"]["profile"]["required"]
+    assert "wait_seconds" in status["tools"]["operation_status"]["inputSchema"]["properties"]
     uris = {item["uri"] for item in status["resources"]}
     assert uris == {"ui://spoolup/" + v for v in ("setup", "preview", "transfer", "monitor")}
     for uri in sorted(uris):

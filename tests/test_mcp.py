@@ -234,6 +234,61 @@ class Foundation(unittest.TestCase):
         self.assertEqual(result["setup_steps"], ["download"])
         self.assertIsNone(setup.portable.DOWNLOAD_PROGRESS.get())
 
+    def test_configure_printer_contract(self):
+        from test_printer import PrinterTests
+
+        spec = self.r.tools["configure_printer"]["inputSchema"]
+        self.assertFalse({"anyOf", "oneOf"} & spec.keys())
+        self.assertIn("prusa-mk25", spec["properties"]["preset"]["enum"])
+        preview = dict(host="demo", dry_run=True, background=False)
+        with patch.object(setup, "run") as run:
+            for fields, expected in [
+                ({}, "preset"),
+                (dict(profile="MK2.5"), "profile"),
+                (dict(profile={"model": "MK2.5"}), "width"),
+                (dict(profile=dict(runtime.printer.PRUSA, nozzle=0)), "profile.nozzle"),
+                (dict(profile=runtime.printer.PRUSA, preset="prusa-mk25"), "exactly once"),
+                (dict(preset="prusa-mk25", dry_run=False), "request_id"),
+                (dict(model="synthetic-private"), "Unexpected fields"),
+            ]:
+                result = self.r.call("configure_printer", {**preview, **fields})
+                self.assertIn(expected, result["error"]["guidance"])
+                self.assertNotIn("synthetic-private", json.dumps(result))
+            run.assert_not_called()
+        fixture = PrinterTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        for fields in [dict(preset="prusa-mk25"), dict(profile=runtime.printer.PRESETS["prusa-mk25"])]:
+            result = self.r.call("configure_printer", dict(preview, **fields))
+            self.assertEqual(result["event"]["preview"]["model"], "Original Prusa i3 MK2.5")
+        fixture.login.assert_not_called()
+
+    def test_operation_wait(self):
+        import threading
+
+        op = "synthetic-wait"
+        args = dict(operation_id=op, wait_seconds=20)
+        self.r.publish_status(op, dict(phase="progress", event={"stage": "writing"}))
+        waiting = threading.Event()
+        original = self.r.changed.wait
+
+        def notice(timeout):
+            waiting.set()
+            return original(timeout)
+
+        with patch.object(self.r.changed, "wait", side_effect=notice):
+            future = self.r.pool.submit(self.r.call, "operation_status", args)
+            self.assertTrue(waiting.wait(1))
+            self.r.publish_status(op, dict(phase="progress", event={"stage": "writing", "percent": 30}))
+            self.assertFalse(future.done())
+            self.assertEqual(self.r.call("operation_status", dict(operation_id=op))["event"]["percent"], 30)
+            self.r.publish_status(op, dict(phase="waiting", event={"action": "move_card_and_power_on"}))
+            self.assertEqual(future.result(timeout=1)["phase"], "waiting")
+        self.r.publish_status(op, dict(phase="complete"))
+        self.assertEqual(self.r.call("operation_status", args)["phase"], "complete")
+        bad = self.r.call("operation_status", dict(args, wait_seconds=21))
+        self.assertEqual(bad["error"]["code"], "invalid_arguments")
+
     def test_background_does_not_replay(self):
         import threading
 

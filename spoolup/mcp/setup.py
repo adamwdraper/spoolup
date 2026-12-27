@@ -41,11 +41,36 @@ ID = dict(TEXT, pattern=r"^[A-Za-z0-9_-]{8,96}$")
 BOOL = {"type": "boolean"}
 NUMBER = {"type": "number"}
 PROFILE = dict(
-    model=TEXT,
+    model=dict(TEXT, maxLength=70, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._()+-]*$"),
     origin={"enum": ["lowerleft", "center"]},
     heated_bed=BOOL,
-    **dict.fromkeys(("width", "depth", "height", "nozzle"), NUMBER),
+    nozzle=dict(NUMBER, minimum=0.1, maximum=2),
+    **dict.fromkeys(("width", "depth", "height"), dict(NUMBER, minimum=1, maximum=2000)),
 )
+
+
+PROFILE_HELP = (
+    "Use exactly one preset (prusa-mk25 or prusa-mk25s) or a profile object with "
+    "model, width, depth, height, nozzle, heated_bed and origin (lowerleft or center). "
+    "Preview with dry_run=true. Saving requires a fresh request_id."
+)
+
+
+def profile_issue(args, invalid):
+    if invalid:
+        # Only echo schema keys, never untrusted values, paths or unknown field names.
+        field = ".".join(str(k) for k in invalid.path) or "arguments"
+        if invalid.validator == "required":
+            missing = [k for k in invalid.validator_value if k not in invalid.instance]
+            return f"Missing {field} fields: {', '.join(missing)}."
+        if invalid.validator == "additionalProperties":
+            return f"Unexpected fields in {field}. Check the allowed properties."
+        return f"Invalid {field}. Check the {invalid.validator} constraint."
+    if ("profile" in args) == ("preset" in args):
+        return "Supply either preset or profile, exactly once."
+    if not args.get("dry_run") and "request_id" not in args:
+        return "Missing request_id for saving."
+    return None
 
 
 def obj(fields, required=()):
@@ -97,15 +122,15 @@ def tools(add):
             fields["background"]["default"] = True
             desc += (
                 " Returns a live setup operation by default. Follow operation_status until "
-                "complete or failed, including during local approvals. Never repeat the request."
+                "complete or failed using wait_seconds=20. The view refreshes itself. Never repeat the request."
             )
         schema = obj(fields, required)
         if name == "configure_printer":
-            schema["oneOf"] = [{"required": [k]} for k in ("profile", "preset")]
-            schema["anyOf"] = [
-                {"required": ["request_id"]},
-                {"required": ["dry_run"], "properties": {"dry_run": {"const": True}}},
-            ]
+            # Codex flattens top-level unions and drops the sibling properties.
+            # Enforce cross-field constraints before dispatch instead.
+            desc += " " + PROFILE_HELP
+            fields["preset"]["description"] = "Stock MK2.5 or MK2.5S with a 0.4 mm nozzle."
+            fields["profile"]["description"] = "Reviewed custom geometry in millimetres."
         add(
             name,
             desc,
@@ -130,7 +155,13 @@ def tools(add):
     add(
         "operation_status",
         "Read an operation without repeating it. Upload completion includes verified path, SHA-256 revision and start_request_id.",
-        obj({"operation_id": ID}, ["operation_id"]),
+        obj({
+            "operation_id": ID,
+            "wait_seconds": {
+                "type": "integer", "minimum": 0, "maximum": 20, "default": 0,
+                "description": "Use 20 in chat to wait for a stage change or completion. Omit for a live view.",
+            },
+        }, ["operation_id"]),
         True,
         path=TEXT,
         revision=TEXT,

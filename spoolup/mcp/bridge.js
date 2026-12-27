@@ -1,4 +1,15 @@
 // MCP Apps 2026-01-26. The parent is the only transport. No external requests.
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+let hostTheme, repaint = () => {};
+function applyTheme(context) {
+  if (context?.theme === "dark" || context?.theme === "light") hostTheme = context.theme;
+  const dark = hostTheme ? hostTheme === "dark" : systemTheme.matches;
+  document.documentElement.classList.toggle("dark", dark);
+  repaint();
+}
+const systemChanged = () => applyTheme();
+systemTheme.addEventListener("change", systemChanged);
+applyTheme();
 const pending = new Map();
 let seq = 0,
   closed = false,
@@ -29,6 +40,7 @@ async function call(name, args) {
 function destroy() {
   if (closed) return;
   closed = true;
+  systemTheme.removeEventListener("change", systemChanged);
   dispose();
   stop();
   for (const cb of pending.values()) cb({ error: true });
@@ -38,7 +50,9 @@ window.addEventListener("pagehide", destroy);
 window.addEventListener("message", (e) => {
   const m = e.data;
   if (closed || e.source !== parent || m?.jsonrpc !== "2.0") return;
-  if (m.method === "ping") {
+  if (m.method === "ui/notifications/host-context-changed") {
+    applyTheme(m.params);
+  } else if (m.method === "ping") {
     post({ id: m.id, result: {} });
   } else if (m.method === "ui/resource-teardown") {
     post({ id: m.id, result: {} });
@@ -55,7 +69,8 @@ rpc("ui/initialize", {
   appInfo: { name: "SpoolUp", version: "0.1.0" },
   appCapabilities: {},
 })
-  .then(() => {
+  .then((result) => {
+    applyTheme(result.hostContext);
     post({ method: "ui/notifications/initialized", params: {} });
     if (typeof ResizeObserver !== "undefined") {
       const observer = new ResizeObserver(() => {

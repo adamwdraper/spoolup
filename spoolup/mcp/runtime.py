@@ -59,6 +59,7 @@ class Runtime:
         self.browsers = {}
         self.locks = defaultdict(threading.RLock)
         self.operations = {}
+        self.changed = threading.Condition()
         self.pool = ThreadPoolExecutor(4)
         self.stop = threading.Event()
         self.tools = {}
@@ -130,6 +131,8 @@ class Runtime:
 
     def close(self):
         self.stop.set()
+        with self.changed:
+            self.changed.notify_all()
         self.pool.shutdown(wait=True)
         self.maintenance.join()
         for host in list(self.sessions):
@@ -217,17 +220,51 @@ class Runtime:
                 os.close(fd)
             yield
 
+    @staticmethod
+    def stage(snapshot):
+        event = snapshot.get("event", {})
+        return snapshot.get("phase"), event.get("stage"), event.get("action")
+
+    def publish_status(self, op, data):
+        with self.changed:
+            previous = self.operations.get(op, {})
+            self.operations[op] = data
+            if self.stage(previous) != self.stage(data):
+                self.changed.notify_all()
+
+    def operation_status(self, args, base, cancel):
+        op = args["operation_id"]
+        deadline = time.monotonic() + args.get("wait_seconds", 0)
+        with self.changed:
+            initial = self.stage(self.operations.get(op, {}))
+            while True:
+                current = self.operations.get(op)
+                if current is None:
+                    return {**base, **failure("unknown_operation", True)}
+                remaining = deadline - time.monotonic()
+                if (remaining <= 0 or self.stage(current) != initial or self.stop.is_set()
+                        or cancel.is_set() or current["phase"] in
+                        ("complete", "verified", "failed", "uncertain")):
+                    return current
+                self.changed.wait(min(remaining, 0.5))
+
     def call(self, name, args, notify=lambda data: None, cancel=None):
         cancel = cancel or threading.Event()
         base = {"observed_at": now(), "warnings": [], "error": None, "outcome": "completed"}
-        if name not in self.tools or not Draft202012Validator(
-            self.tools[name]["inputSchema"]
-        ).is_valid(args):
+        if name not in self.tools:
+            return {**base, **failure("invalid_arguments")}
+        validator = Draft202012Validator(self.tools[name]["inputSchema"])
+        invalid = next(validator.iter_errors(args), None)
+        if name == "configure_printer":
+            issue = setup.profile_issue(args, invalid)
+            if issue:
+                result = failure("invalid_arguments")
+                result["error"]["guidance"] = issue + " " + setup.PROFILE_HELP
+                return {**base, **result}
+        elif invalid:
             return {**base, **failure("invalid_arguments")}
         if name == "operation_status":
-            return self.operations.get(
-                args["operation_id"], {**base, **failure("unknown_operation", True)}
-            )
+            return self.operation_status(args, base, cancel)
         if "host" in args or name in ("get_status", "find_printer_host"):
             base["host"] = args.get("host", "octopi")
         if "host" in base:
@@ -275,7 +312,7 @@ class Runtime:
                 )
             snapshot = {**snapshot, **data, "observed_at": now()}
             if bg:
-                self.operations[op] = snapshot
+                self.publish_status(op, snapshot)
             elif not cancel.is_set():
                 notify(snapshot)
 
@@ -327,7 +364,7 @@ class Runtime:
                     snapshot = {k: v for k, v in snapshot.items() if k != "event"}
                     if final["outcome"] == "uncertain":
                         final["phase"] = "uncertain"
-                    self.operations[op] = {
+                    final = {
                         **snapshot,
                         **final,
                         "phases": [
@@ -335,8 +372,7 @@ class Runtime:
                             {"phase": final["phase"], "at": now()},
                         ],
                     }
-                else:
-                    self.operations[op] = final
+                self.publish_status(op, final)
             return final
 
         if bg:

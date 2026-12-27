@@ -23,5 +23,5 @@ spoolup = "spoolup.__main__:main"
 packages = ["spoolup", "spoolup.mcp"]
 
 [tool.setuptools.package-data]
-"spoolup.mcp" = ["*.html", "*.js"]
+"spoolup.mcp" = ["*.html", "*.js", "*.css"]
 spoolup = ["WiFi.m", "Account.m"]

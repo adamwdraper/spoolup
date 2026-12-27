@@ -37,6 +37,7 @@ def resource(uri):
                 scripts.append(read("setup.js"))
             html = (
                 read("app.html")
+                .replace("APP_STYLES", read("ui.css"))
                 .replace("VIEW_NAME", item["uri"].split("/")[-1])
                 .replace("APP_CODE", "\n".join(scripts))
             )
@@ -44,7 +45,7 @@ def resource(uri):
                 "uri": uri,
                 "mimeType": MIME,
                 "text": html,
-                "_meta": {"ui": {"csp": {"connectDomains": [], "resourceDomains": []}}},
+                "_meta": {"ui": {"prefersBorder": False, "csp": {"connectDomains": [], "resourceDomains": []}}},
             }
     raise Intervention("resource_not_found")
 

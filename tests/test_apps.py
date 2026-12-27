@@ -81,6 +81,8 @@ class Apps(unittest.TestCase):
         self.f = f
         self.advance(0)
         self.assertTrue(f.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+        self.assertNotRegex(f.inner_text("main"), r"SHA-256|[a-f0-9]{64}")
+        self.assertEqual(f.locator("#hash, #rev").count(), 0)
 
     def advance(self, ms):
         self.page.clock.run_for(ms)
@@ -108,8 +110,8 @@ class Apps(unittest.TestCase):
             self.assertIn("Leave the card", self.f.inner_text("#hint"))
         update(event={"stage": "discovery"}, setup_steps=["verifying", "move_card_and_power_on", "discovery"])
         self.assertIn("powered-off Pi", self.f.inner_text("#hint"))
-        self.f.locator("summary").click()
-        self.assertIn("safely ejected", self.f.inner_text("#steps"))
+        self.assertEqual(self.f.locator("details").count(), 0)
+        self.assertIn("Card ejected", self.f.inner_text("#step"))
         update(phase="waiting", event={"action": "approve_account_setup"})
         self.assertNotIn("powered-off", self.f.inner_text("#hint"))
         update(phase="complete", event={"octoprint_configured": True, "candidates": [{}]})
@@ -140,7 +142,9 @@ class Apps(unittest.TestCase):
         self.assertEqual(len(self.times("operation_status")), 2)
 
     def test_transfer(self):
-        self.open("transfer", {"operation_id": "cccccccc", "phase": "queued"})
+        self.open("transfer", {"operation_id": "cccccccc", "phase": "queued", "revision": "a" * 64})
+        self.assertFalse(self.f.locator("#rev").count())
+        self.assertFalse(self.f.inner_text("#stamp"))
         for _ in range(3):
             self.advance(800)
         times = self.times("operation_status")
@@ -153,6 +157,7 @@ class Apps(unittest.TestCase):
             "document.querySelector('#start').click();document.querySelector('#start').click()"
         )
         self.advance(1800)
+        self.assertNotIn("SHA", self.f.inner_text("body"))
         self.assertEqual(len(self.times("start_print")), 1)
         self.assertEqual(len(self.times("operation_status")), 6)
 
@@ -162,19 +167,59 @@ class Apps(unittest.TestCase):
             {
                 "layers": [{"number": i, "paths": [[[0, 0, 0], [2, 4, 0]]]} for i in [1, 2]],
                 "profile": {"volume": {"width": 200, "height": 180, "depth": 200}},
-                "revision": "abc",
+                "revision": "a" * 64, "geometry_revision": "b" * 64,
             },
         )
         self.f.locator("#layer").press("ArrowRight")
         self.assertEqual(self.f.inner_text("#index"), "2")
-        self.f.locator("#angle").press("ArrowRight")
-        self.assertEqual(self.f.locator("#angle").input_value(), "25")
+        scene = self.f.locator("#scene")
+        self.assertEqual(self.f.locator("input").count(), 1)
+        self.assertEqual(self.f.inner_text("#host"), "SpoolUp · demo")
+        self.assertEqual(self.f.inner_text("#stamp"), "")
+
+        def pixels():
+            self.advance(35)
+            return scene.evaluate("c=>c.toDataURL()")
+
+        initial = pixels()
+        scene.hover()
+        box = scene.bounding_box()
+        mouse = self.page.mouse
+        mouse.down()
+        mouse.move(box["x"] + 45, box["y"] + 35, steps=4)
+        mouse.up()
+        rotated = pixels()
+        self.assertNotEqual(initial, rotated)
+        mouse.wheel(0, -180)
+        self.page.wait_for_timeout(80)
+        self.assertNotEqual(rotated, pixels())
+        scene.dblclick()
+        self.assertEqual(initial, pixels())
+        self.assertEqual(self.f.inner_text("#index"), "2")
+        self.assertEqual(self.page.evaluate("calls.length"), 0)
+
+    def test_theme_change_preserves_controls(self):
+        self.open("preview", {"revision": "fixture", "profile": {"volume": {"width": 200, "depth": 200}}})
+        self.page.emulate_media(color_scheme="dark")
+        self.f.wait_for_selector("html.dark", state="attached")
+        self.f.locator("#scene").press("ArrowRight")
+        self.advance(35)
+        before = self.f.evaluate("document.querySelector('canvas').toDataURL()")
+        self.page.evaluate("push({method:'ui/notifications/host-context-changed',params:{theme:'light'}})")
+        self.f.wait_for_selector("html:not(.dark)", state="attached")
+        self.page.evaluate("push({method:'ui/notifications/host-context-changed',params:{theme:'dark'}})")
+        self.f.wait_for_selector("html.dark", state="attached")
+        self.assertEqual(before, self.f.evaluate("document.querySelector('canvas').toDataURL()"))
+        self.f.locator("#scene").press("Home")
+        self.advance(35)
+        self.assertNotEqual(before, self.f.evaluate("document.querySelector('canvas').toDataURL()"))
+        self.assertEqual(self.page.evaluate("calls.length"), 0)
 
     def test_terminal(self):
         self.open("monitor", {})
         self.page.evaluate("done=true")
         self.advance(5000)
-        self.assertEqual(self.f.inner_text("#state"), "completed")
+        self.assertEqual(self.f.inner_text("#state"), "Completed")
         self.advance(15000)
         self.assertEqual(len(self.times("monitor_print")), 2)
 
@@ -200,7 +245,7 @@ class Apps(unittest.TestCase):
         self.page.evaluate("state='paused';fail=true")
         for _ in range(2):
             self.advance(5000)
-        self.assertEqual(self.f.inner_text("#state"), "paused")
+        self.assertEqual(self.f.inner_text("#state"), "Paused")
         self.assertIn("disconnected", self.f.inner_text("#camstatus"))
         for key in ("monitor_print", "get_camera"):
             t = self.times(key)

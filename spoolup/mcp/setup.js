@@ -1,14 +1,3 @@
-// The only outbound call from this view is operation_status.
-const setupTitles = {
-  provision: "Set up OctoPi",
-  install_image: "Install OctoPi",
-  verify_image: "Check OctoPi image",
-  onboard_octoprint: "Set up OctoPrint",
-  detect_printers: "Find USB printers",
-  configure_printer: "Printer profile",
-  connect_printer: "Connect printer",
-  verify_printer: "Verify printer",
-};
 const setupLabels = new Map(Object.entries({
   insert_sd_card: "Insert a backed-up SD card into the Mac",
   image: "Preparing and checking the OctoPi image",
@@ -34,17 +23,10 @@ const setupLabels = new Map(Object.entries({
 }));
 function setupView(initial) {
   el("content").innerHTML = `
-    <section>
-      <div class="row"><b id="task"></b><small id="badge"></small></div>
-      <h1 id="step"></h1>
-      <progress id="meter" max="100" aria-label="Current step"></progress>
-      <p id="measure" class="metric"></p>
-      <p id="hint"></p><small id="stamp"></small>
-    </section>
-    <details id="history"><summary>Setup activity</summary><ol id="steps"></ol></details>`;
-  text("task", setupTitles[initial.setup_tool] || "Printer setup");
+    <div class="row"><h1 id="step"></h1><span id="measure"></span></div>
+    <progress id="meter" max="100" aria-label="Current step"></progress>
+    <p id="hint"></p>`;
   const id = initial.operation_id;
-  let previous;
   function draw(x) {
     const event = x.event || {};
     const done = !id || !!x.error || ["failed", "complete", "uncertain"].includes(x.phase);
@@ -58,17 +40,23 @@ function setupView(initial) {
     if (x.error) {
       title = event.status === "cancelled" || x.error.code === "cancelled" ? "Cancelled" :
         x.outcome === "uncertain" ? "Outcome unknown" : "Setup stopped";
-      hint = event.guidance || String(x.error.code).replaceAll("_", " ");
+      hint = event.guidance || x.error.guidance || String(x.error.code).replaceAll("_", " ");
       if (x.outcome === "uncertain" || x.error.code === "unknown_operation")
         hint += ". Check the current state before taking any further action.";
     } else if (done) {
       title = event.communication_verified ? "Printer communication verified" :
         event.profile_verified ? "Printer profile verified" :
-        event.preview ? "Profile preview · no changes" :
+        event.preview ? "Profile preview" :
         event.octoprint_configured ? "OctoPrint configured" :
         event.image_verified && !event.card_ejected ? "Image verified" :
         event.page ? "OctoPrint found" : "Check complete";
-      if (event.communication_verified) hint = "Physical print readiness is still unconfirmed.";
+      if (event.communication_verified) hint = "Print readiness is unconfirmed. Check the bed and filament.";
+      else if (event.preview) {
+        const { model, volume, extruder, heatedBed } = event.preview;
+        hint = [model, volume && [volume.width, volume.depth, volume.height].join(" × ") + " mm",
+          volume?.origin, extruder && extruder.nozzleDiameter + " mm nozzle",
+          heatedBed == null ? "" : heatedBed ? "Heated bed" : "Unheated bed"].filter(Boolean).join(" · ");
+      } else if (event.profile_verified) hint = event.model || "";
       else if (event.candidates) hint = "USB candidates found · " + event.candidates.length;
       else hint = event.guidance || "";
     } else if (step === "download" && x.download_bytes != null) {
@@ -84,33 +72,23 @@ function setupView(initial) {
         amount = percent + "%";
       }
     } else if (step === "approve_erase") {
-      hint = "Approval permanently erases the selected card. Check the device and size.";
+      const card = event.device && event.size_bytes ? event.device + " (" + Math.round(event.size_bytes / 1e9) + " GB)" : "the selected card";
+      hint = "Approval permanently erases " + card + ". Check the device and size.";
     } else if (["discovery", "move_card_and_power_on"].includes(step) &&
                (event.card_ejected || steps.includes("move_card_and_power_on"))) {
-      hint = "Card safely ejected. Insert it into the powered-off Pi, then power on the Pi. First boot can take several minutes.";
+      if (step === "discovery") title = "Card ejected · Looking for OctoPrint";
+      hint = "Insert the ejected card into the powered-off Pi, then turn it on. First boot can take several minutes.";
     } else if (step === "approve_printer_connection") {
       hint = "Connecting may reset the printer. Check that it’s idle and safe.";
     } else if (event.connection_state) hint = event.connection_state;
     statusMessage("");
     text("step", title);
-    text("badge", x.error ? "Stopped" : done ? "Finished" : waiting ? "Your turn" : "In progress");
     text("hint", hint);
     text("measure", amount);
-    text("stamp", "Last event · " + time(x.observed_at));
     const meter = el("meter");
     meter.hidden = done || waiting;
     if (percent == null) meter.removeAttribute("value");
     else meter.value = percent;
-    const key = steps.join("|");
-    if (key !== previous) {
-      previous = key;
-      el("history").hidden = !steps.length;
-      el("steps").replaceChildren(...steps.map((s) => {
-        const row = document.createElement("li");
-        row.textContent = setupLabels.get(s) || s;
-        return row;
-      }));
-    }
     return done;
   }
   if (draw(initial)) return;
@@ -123,7 +101,6 @@ function setupView(initial) {
     },
     (reason) => {
       statusMessage(reason + " · Check setup in chat before continuing.");
-      text("badge", "Last known state");
       text("hint", "");
       text("step", "Waiting for a fresh update");
       text("measure", "");

@@ -1,4 +1,5 @@
 const el = (id) => document.getElementById(id);
+const color = (key) => getComputedStyle(document.documentElement).getPropertyValue("--" + key).trim();
 const text = (id, value) => (el(id).textContent = value ?? "—");
 const statusMessage = (value) => text("status", value);
 const time = (t) => (t ? new Date(t).toLocaleTimeString() : "No update yet");
@@ -80,10 +81,13 @@ document.addEventListener("visibilitychange", () => {
 });
 function render(data) {
   stop();
+  repaint = () => {};
+  const host = data.host || (view === "setup" ? "Local Mac" : "");
+  text("host", host ? "SpoolUp · " + host : "SpoolUp");
+  text("stamp", "");
   el("content").replaceChildren();
   resume = () => {};
   if (view === "setup") {
-    text("host", data.host ?? "Local Mac");
     statusMessage("");
     return setupView(data);
   }
@@ -91,15 +95,19 @@ function render(data) {
     statusMessage(data.error.code);
     return;
   }
-  text("host", data.host);
   statusMessage("");
   if (view === "preview") preview(data);
   if (view === "transfer") transfer(data);
   if (view === "monitor") monitor(data);
 }
 function transfer(d) {
-  el("content").innerHTML =
-    '<h1 id="phase"></h1><code id="path"></code><code id="rev"></code><section><div class="row"><span class="metric" id="amount"></span><span id="rate"></span></div><progress id="bar" aria-label="Sent"></progress><p id="facts"></p><small id="date"></small></section><nav><button id="start" disabled>Start print</button><span id="action" role="status"></span></nav>';
+  el("content").innerHTML = `
+    <div class="row"><h1 id="phase"></h1><span id="amount" class="metric"></span></div>
+    <progress id="bar" aria-label="Sent"></progress>
+    <small id="rate"></small>
+    <p id="path"></p>
+    <div class="row"><span id="facts"></span><button class="primary" id="start" disabled>Start print</button></div>
+    <p id="action" role="status"></p>`;
   let selected,
     submitted = false;
   function draw(x) {
@@ -115,9 +123,9 @@ function transfer(d) {
       }[x.phase] || x.phase,
     );
     text("path", x.path || "");
-    text("rev", x.revision || "");
     text("amount", bytes(x.sent) + " / " + bytes(x.total));
     if (x.total) el("bar").value = x.sent / x.total;
+    el("start").hidden = !x.verified || !!x.error;
     text(
       "rate",
       x.phase === "sending" && x.bytes_per_second
@@ -126,11 +134,10 @@ function transfer(d) {
     );
     text(
       "facts",
-      (x.received ? "Received" : "Receipt unconfirmed") +
-        "  ·  " +
-        (x.verified ? "SHA-256 verified" : "Verification pending"),
+      x.verified ? "Received and verified" :
+        x.received ? "Received · Verification pending" :
+        x.error ? "Receipt unconfirmed" : "",
     );
-    text("date", "Updated " + time(x.observed_at));
     if (x.error) {
       statusMessage(x.error.code);
       return true;
@@ -162,6 +169,10 @@ function transfer(d) {
         request_id: start_request_id,
         access_id,
       });
+      if (x.observed) {
+        text("phase", "Printing");
+        el("start").hidden = true;
+      }
       text("action", x.observed ? "Printing · " + x.job.job_id : "Start unconfirmed · check job");
     } catch (e) {
       if (e.message === "changed_file") {
@@ -202,11 +213,29 @@ function transfer(d) {
   if (!document.hidden) resume();
 }
 function monitor(d) {
-  el("content").innerHTML =
-    '<h1 id="state"></h1><code id="file"></code><section><div class="row metric"><span id="pct"></span><span id="eta"></span></div><progress id="bar" aria-label="Print completion"></progress><small id="when"></small><p class="warn" id="fault"></p><nav><button id="pause" disabled>Pause</button><button id="cancel" disabled class="danger">Cancel print</button></nav><p id="action" role="status"></p></section><section><b>Temperature · °C</b><canvas id="plot" width="700" height="160" aria-label="Actual and dashed target temperature traces"></canvas><div id="temps"></div><small id="tempdate"></small></section><section><button id="camera">Show snapshots</button><p id="camstatus"></p><img id="photo" hidden alt="Printer snapshot"><small id="camdate"></small></section>';
+  el("content").innerHTML = `
+    <section>
+      <div class="row"><h1 id="state"></h1><span class="metric" id="pct"></span></div>
+      <progress id="bar" aria-label="Print completion"></progress>
+      <div class="row"><p id="file"></p><small id="eta"></small></div>
+      <p class="warn" id="fault"></p>
+      <nav id="controls"><button class="primary" id="pause" disabled>Pause</button><button id="cancel" disabled class="danger">Cancel print</button></nav>
+      <p id="action" role="status"></p>
+    </section>
+    <section>
+      <div class="row"><b>Temperature</b><small id="tempdate"></small></div>
+      <div id="temps"></div>
+      <canvas id="plot" width="700" height="160" aria-label="Actual and dashed target temperatures in Celsius"></canvas>
+    </section>
+    <section id="cameraRow">
+      <div class="row"><button id="camera">Show snapshots</button><span id="camstatus"></span></div>
+      <img id="photo" hidden alt="Printer snapshot"><small id="camdate"></small>
+    </section>`;
   const { host, access_id } = d,
     opts = { host, access_id };
   if (!access_id) {
+    text("state", "Session unavailable");
+    el("controls").hidden = el("bar").hidden = el("cameraRow").hidden = el("plot").hidden = true;
     statusMessage("Open a fresh job observation in chat");
     return;
   }
@@ -228,12 +257,19 @@ function monitor(d) {
   function chart(x) {
     const values = x.temperatures_c || {};
     if (x.temperature_status !== "observed" && x.temperature_status !== "age_unknown") {
-      text("tempdate", x.temperature_status + " · last reading " + time(lastGood));
+      text("tempdate", lastGood ? "Last reading " + time(lastGood) : "Unavailable");
+      el("plot").hidden = !lastGood;
       return;
     }
+    if (lastGood !== x.sample_time || !history.length) history.push(values);
     lastGood = x.sample_time;
-    history.push(values);
     if (history.length > 90) history.shift();
+    el("plot").hidden = false;
+    repaint = () => paintChart(values);
+    repaint();
+    text("tempdate", (x.temperature_status === "age_unknown" ? "Age unknown · " : "") + "Dashed targets");
+  }
+  function paintChart(values) {
     const c = el("plot").getContext("2d");
     c.clearRect(0, 0, 700, 160);
     el("temps").replaceChildren();
@@ -245,8 +281,9 @@ function monitor(d) {
       const line = document.createElement("p"),
         v = values[key];
       line.textContent =
-        key + "   " + (v.actual ?? "—") + "°  /  " + (v.target ?? "—") + "° target";
-      line.style.color = c.strokeStyle = ["#a84315", "#126456", "#6946ae", "#254c81"][i % 4];
+        key.charAt(0).toUpperCase() + key.slice(1) + " " + (v.actual ?? "—") + " / " + (v.target ?? "—") + " °C";
+      c.strokeStyle = color(["foreground", "muted-foreground", "ring", "chart-3"][i % 4]);
+      line.style.setProperty("--series", c.strokeStyle);
       el("temps").append(line);
       for (const kind of ["actual", "target"]) {
         c.beginPath();
@@ -260,18 +297,20 @@ function monitor(d) {
             return;
           }
           c[move ? "moveTo" : "lineTo"](
-            6 + (j * 685) / Math.max(15, history.length - 1),
+            6 + (j * 685) / Math.max(1, history.length - 1),
             151 - (v / max) * 142,
           );
           move = false;
         });
         c.stroke();
+        if (history.length === 1 && v[kind] != null) {
+          c.fillStyle = c.strokeStyle;
+          c.beginPath();
+          c.arc(6, 151 - (v[kind] / max) * 142, 4, 0, Math.PI * 2);
+          c.fill();
+        }
       }
     }
-    text(
-      "tempdate",
-      "Updated " + time(x.sample_time) + " · " + x.temperature_status + " · dashed targets",
-    );
   }
   function stale(msg) {
     statusMessage(msg);
@@ -284,6 +323,8 @@ function monitor(d) {
     const j = x.job;
     last = x;
     if (!j) {
+      text("state", "Job unavailable");
+      el("controls").hidden = el("bar").hidden = true;
       stale("Observation unavailable");
       return;
     }
@@ -300,14 +341,17 @@ function monitor(d) {
     );
     text("state", x.terminal?.terminal || j.state);
     text("file", x.terminal?.path || j.selected_file || "No file selected");
-    text("when", "Updated " + time(x.sample_time) + " · " + (ref || "Run identity unknown"));
+    text("stamp", x.sample_time ? "Updated " + time(x.sample_time) : "");
+    el("stamp").title = ref ? "Run " + ref : "Run identity unknown";
+    el("controls").hidden = !!x.terminal || !["printing", "paused", "pausing", "resuming"].includes(j.state);
+    el("bar").hidden = !!x.terminal || j.completion_percent == null;
     text(
       "pct",
       x.terminal ? "—" : j.completion_percent == null ? "—" : j.completion_percent.toFixed(1) + "%",
     );
     if (x.terminal || j.completion_percent == null) el("bar").removeAttribute("value");
     else el("bar").value = j.completion_percent / 100;
-    text("eta", x.terminal ? "" : "ETA " + duration(j.remaining_seconds));
+    text("eta", x.terminal || j.remaining_seconds == null ? "" : duration(j.remaining_seconds) + " left");
     text("fault", x.current_fault || "");
     chart(x);
     disable();
@@ -315,6 +359,7 @@ function monitor(d) {
       ended = true;
       stop();
       el("camera").disabled = true;
+      el("cameraRow").hidden = !camera;
       return true;
     }
     if (
@@ -400,25 +445,31 @@ function monitor(d) {
   if (!document.hidden) resume();
 }
 function preview(d) {
-  el("content").innerHTML =
-    '<h1 id="title"></h1><code id="hash"></code><p id="bed"></p><canvas id="scene" width="900" height="540" aria-label="Isometric preview. Adjust rotation, zoom and layer below."></canvas><p id="legend"></p><nav><label>Rotate <input id="angle" type="range" min="-180" max="180" value="24"></label><label>Zoom <input id="zoom" type="range" min="50" max="400" value="100"></label></nav><label id="layerRow">Layer <input id="layer" type="range" min="0" value="0"><output id="index"></output></label><p class="warn" id="warning"></p><div id="compare"></div>';
+  el("content").innerHTML = `
+    <div><h1 id="title"></h1><p id="bed"></p></div>
+    <p class="warn" id="warning"></p>
+    <canvas id="scene" width="900" height="540" tabindex="0"
+      title="Drag to rotate · Scroll to zoom · Double-click to reset"
+      aria-label="Print preview. Arrow keys rotate, plus and minus zoom, Home resets the view."></canvas>
+    <p id="legend"></p>
+    <label id="layerRow">Layer <input id="layer" type="range" min="0" value="0"><output id="index"></output></label>
+    <div id="compare"></div>`;
   const v = d.profile?.volume || {},
     w = Number(v.width) || 0,
     h = Number(v.depth) || 0;
   text("title", d.kind === "slice" ? "Slice preview" : "Model preview");
-  text("hash", d.revision + (d.geometry_revision ? " · STL " + d.geometry_revision : ""));
   text("warning", d.warning || "");
   text(
     "bed",
     w && h
-      ? [d.profile.model, w + " × " + h + " × " + v.height + " mm", v.origin].join(" · ")
+      ? [d.profile.model, w + " × " + h + " × " + v.height + " mm", v.origin === "lowerleft" ? "Lower-left origin" : "Center origin"].join(" · ")
       : "Configured bed unavailable",
   );
   const layers = d.layers || [];
   el("layerRow").hidden = !layers.length;
   el("layer").max = layers.length - 1;
   const facets = [];
-  let center = [0, 0, 0];
+  let center = [0, 0, 0], pivot = 0;
   if (d.mesh) {
     const f = new Float32Array(Uint8Array.from(atob(d.mesh), (x) => x.charCodeAt(0)).buffer);
     const lo = [Infinity, Infinity, Infinity],
@@ -428,6 +479,7 @@ function preview(d) {
       lo[j] = Math.min(lo[j], f[i]);
       hi[j] = Math.max(hi[j], f[i]);
     }
+    pivot = (hi[2] - lo[2]) / 2;
     center = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]];
     for (let i = 0; i < f.length; i += 9)
       facets.push([0, 3, 6].map((n) => center.map((m, j) => f[i + n + j] - m)));
@@ -435,9 +487,9 @@ function preview(d) {
   text(
     "legend",
     [
-      facets.length ? "Gold · STL centered for display" : "No model geometry",
-      layers.length ? "Teal · supplied motion" : "No layer paths",
-      d.highlight ? "Red · highlighted move" : "",
+      facets.length ? "Centered model" : "No model geometry",
+      layers.length ? "Layer paths" : "No layer paths",
+      d.highlight ? "Highlighted move" : "",
     ]
       .filter(Boolean)
       .join("   /   "),
@@ -459,17 +511,63 @@ function preview(d) {
       .join(" · ");
     el("compare").append(node);
   }
+  const scene = el("scene");
+  const baseScale = 540 / Math.max(w || 200, h || 200, v.height || 0);
+  const initial = { yaw: 24 * Math.PI / 180, pitch: Math.asin(0.45), zoom: 1 };
+  let camera = { ...initial }, drag, frame;
+  function move(dx, dy, factor = 1) {
+    camera.yaw += dx;
+    camera.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, camera.pitch + dy));
+    camera.zoom = Math.max(0.25, Math.min(12, camera.zoom * factor));
+    if (!frame) frame = requestAnimationFrame(draw);
+  }
+  function reset() {
+    camera = { ...initial };
+    move(0, 0);
+  }
+  scene.onpointerdown = (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    scene.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  };
+  scene.onpointermove = (e) => {
+    if (drag?.id !== e.pointerId) return;
+    move((e.clientX - drag.x) * 0.01, (e.clientY - drag.y) * 0.01);
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+  };
+  scene.onlostpointercapture = () => { drag = null; };
+  scene.ondblclick = reset;
+  scene.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scene.clientHeight : 1;
+    move(0, 0, Math.exp(-e.deltaY * unit * 0.002));
+  }, { passive: false });
+  scene.onkeydown = (e) => {
+    switch (e.key) {
+      case "ArrowLeft": move(-0.1, 0); break;
+      case "ArrowRight": move(0.1, 0); break;
+      case "ArrowUp": move(0, 0.1); break;
+      case "ArrowDown": move(0, -0.1); break;
+      case "+": case "=": move(0, 0, 1.15); break;
+      case "-": move(0, 0, 1 / 1.15); break;
+      case "Home": reset(); break;
+      default: return;
+    }
+    e.preventDefault();
+  };
   function draw() {
-    const c = el("scene").getContext("2d");
+    frame = null;
+    const c = scene.getContext("2d");
     c.clearRect(0, 0, 900, 540);
-    const angle = (el("angle").value * Math.PI) / 180,
-      a = Math.cos(angle),
-      b = Math.sin(angle),
-      scale = (el("zoom").value * 5.4) / Math.max(w || 200, h || 200, v.height || 0);
+    const a = Math.cos(camera.yaw), b = Math.sin(camera.yaw),
+      sin = Math.sin(camera.pitch), cos = Math.cos(camera.pitch),
+      scale = camera.zoom * baseScale;
+    // Orbit around the model midpoint, keeping the bed and toolpaths registered.
     const project = ([x, y, z]) => [
       450 + scale * (a * x - b * y),
-      355 - scale * (0.45 * (b * x + a * y) + 0.89 * z),
-      0.89 * (b * x + a * y) - 0.45 * z,
+      270 - scale * (sin * (b * x + a * y) + cos * (z - pivot)),
+      cos * (b * x + a * y) - sin * (z - pivot),
     ];
     const offset = ([x, y, z]) =>
       v.origin === "lowerleft" ? [x - w / 2, y - h / 2, z] : [x, y, z];
@@ -491,7 +589,7 @@ function preview(d) {
             (h / 2) * Math.sin((i * Math.PI) / 50),
             0,
           ]),
-          "#64928a",
+          color("ring"),
           2,
         );
       } else
@@ -503,14 +601,14 @@ function preview(d) {
               [x, -h / 2, 0],
               [x, h / 2, 0],
             ],
-            "#97afa8",
+            color("ring"),
           );
           line(
             [
               [-w / 2, y, 0],
               [w / 2, y, 0],
             ],
-            "#97afa8",
+            color("ring"),
           );
         }
     }
@@ -524,7 +622,7 @@ function preview(d) {
         ny = z * u - x * s,
         nz = x * t - y * u;
       const light = Math.abs(0.4 * nx + 0.6 * ny + 0.65 * nz) / (Math.hypot(nx, ny, nz) || 1);
-      c.fillStyle = "hsl(42 86% " + (35 + light * 30) + "%)";
+      c.fillStyle = "oklch(" + (0.44 + light * 0.38) + " 0.014 286)";
       c.beginPath();
       c.moveTo(...p);
       c.lineTo(...q);
@@ -534,10 +632,11 @@ function preview(d) {
     const layer = layers[el("layer").value];
     if (layer) {
       text("index", layer.number);
-      for (const path of layer.paths) line(path.map(offset), "#026b63", 3);
+      for (const path of layer.paths) line(path.map(offset), color("foreground"), 3);
     }
-    if (d.highlight) line(d.highlight.map(offset), "#d33219", 6);
+    if (d.highlight) line(d.highlight.map(offset), color("destructive"), 6);
   }
-  for (const id of ["angle", "layer", "zoom"]) el(id).oninput = draw;
+  repaint = draw;
+  el("layer").oninput = draw;
   draw();
 }

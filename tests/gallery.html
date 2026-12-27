@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; frame-src about:; connect-src 'none'">
+<title>SpoolUp · App gallery</title>
+<style>
+APP_STYLES
+body{background:var(--background)}
+header,main{max-width:1080px;margin:auto;padding:18px 4%}
+header{border-bottom:1px solid var(--border)}
+header strong{font-size:16px;letter-spacing:-.45px}
+header small{margin-right:auto}
+h1{font-size:28px;margin:6px 0}
+main>p,footer,aside small{color:var(--muted-foreground)}
+.bar,.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+nav{margin:20px 0;gap:3px;padding:4px;border-radius:var(--radius);background:var(--muted)}
+nav button{flex:1;min-width:115px}
+aside button,nav button{box-shadow:none;background:transparent;border-color:transparent;color:var(--muted-foreground)}
+nav button[aria-current=true]{color:var(--foreground);background:var(--background);box-shadow:0 1px 3px #0001}
+aside button[aria-current=true],aside button:hover{background:var(--accent);color:var(--foreground)}
+.grid{display:grid;grid-template-columns:236px 1fr;gap:28px;align-items:start}
+aside{max-height:68vh;overflow:auto;padding-right:6px}
+aside button{justify-content:flex-start;width:100%;gap:12px;margin-bottom:2px;font-size:13px}
+small{font-variant-numeric:tabular-nums}
+article{min-width:0}.bar{justify-content:space-between;margin-bottom:14px}
+.controls button{padding:4px 10px}
+iframe{width:100%;height:260px;display:block;border:0}
+footer{padding:12px 0}#choose{display:none;width:100%;margin-bottom:12px}
+@media(max-width:740px){aside,#title,header small{display:none}.grid{display:block}#choose{display:block}nav button{min-width:40%}}
+</style>
+<header><strong>SpoolUp</strong><small>Offline demo</small>
+<select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></header>
+<main><h1>App gallery</h1><p>Explore <span id="count"></span> simulated states. Controls never reach a printer.</p>
+<nav id="tabs"></nav><div class="grid"><aside id="list"></aside><article>
+<select id="choose" aria-label="State"></select>
+<div class="bar"><strong id="title"></strong><div class="controls"><small id="index"></small>
+<button id="prev" aria-label="Previous state">←</button><button id="next" aria-label="Next state">→</button><button id="reset">Replay</button></div></div>
+<div class="stage" id="stage"></div><footer id="note"></footer>
+</article></div></main>
+<script>
+const apps=/*RESOURCES*/null, $=id=>document.getElementById(id);
+const sections={setup:"Setup",preview:"Print preview",transfer:"Transfer",monitor:"Monitor"};
+const states=[], add=(view,label,data,mode="",note="")=>states.push({view,label,data,mode,note});
+const sequence={
+ insert_sd_card:"Insert card",image:"Check image",download:"Download",authorize_wifi:"Wi-Fi approval",
+ approve_erase:"Erase approval",authorize_disk:"Disk access",writing:"Write card",verifying:"Verify card",
+ move_card_and_power_on:"Safe ejection",discovery:"First boot",verifying_device:"Pair Pi",
+ approve_account_setup:"Account approval",creating_administrator:"Create account",configuring_octoprint:"Configure OctoPrint",
+ finishing_wizard:"Finish wizard",detecting_printer:"USB and health",unlock_octoprint:"Unlock login",
+ saving_printer_profile:"Save profile",approve_printer_connection:"Connection approval",
+ connecting_printer:"Connect USB",checking_temperatures:"Temperature check"
+};
+const setup={setup_tool:"provision",operation_id:"sample-setup",phase:"queued"};
+add("setup","Queued",setup);
+const steps=Object.keys(sequence);
+steps.forEach((step,i)=>{
+ const wait=/^(insert|approve|authorize|unlock|move)/.test(step);
+ const event=wait?{action:step}:{stage:step};
+ if(i===6||i===7)event.percent=i===6?60:90;
+ const d={...setup,setup_tool:i<16?"provision":i<18?"configure_printer":"connect_printer",
+ phase:wait?"waiting":"progress",event,setup_steps:steps.slice(i<16?0:i<18?16:18,i+1)};
+ if(step==="download")Object.assign(d,{download_bytes:438000000,download_total:960000000});
+ add("setup",sequence[step],d);
+ if(step==="download")add("setup","Unknown download size",{...d,download_total:null});
+ if(step==="verifying")add("setup","100% before ejection",{...d,event:{stage:step,percent:100}});
+});
+for(const [label,tool,event] of [
+ ["Image verified","verify_image",{image_verified:true}],["Dashboard found","install_image",{page:"OctoPrint"}],
+ ["Account ready","onboard_octoprint",{octoprint_configured:true}],["USB detected","detect_printers",{candidates:[{}]}],
+ ["Profile preview","configure_printer",{preview:{model:"Original Prusa i3 MK2.5",volume:{width:250,depth:210,height:200},extruder:{nozzleDiameter:0.4},heatedBed:true}}],
+ ["Profile saved","configure_printer",{profile_verified:true,model:"Original Prusa i3 MK2.5"}],
+ ["Communication verified","verify_printer",{communication_verified:true}]])
+ add("setup",label,{...setup,setup_tool:tool,phase:"complete",event});
+for(const [label,code,guidance] of [
+ ["Setup cancelled","cancelled","Setup cancelled on the Mac."],["Discovery timeout","retry_discovery","Card ejected. Retry discovery only. Do not write the card again."],
+ ["Profile rejected","invalid_arguments","Invalid profile.nozzle. Use a diameter from 0.1 to 2 mm."],
+ ["Write uncertain","unknown_result","The card write could not be confirmed"]])
+ add("setup",label,{...setup,setup_tool:code==="invalid_arguments"?"configure_printer":"provision",phase:"failed",error:{code,guidance},outcome:code==="unknown_result"?"uncertain":"failed"});
+add("setup","Stale setup",setup,"stale");
+function ring(radius,z) {
+ return Array.from({length:33},(_,i)=>[radius*Math.cos(i*Math.PI/16),radius*Math.sin(i*Math.PI/16),z]);
+}
+const rings=[[23,0],[23,8],[19,10],[19,15],[11,17],[7,38],[12,46],[21,54],[28,79],[30,89],[26,89],[24,79],[19,56],[0,52]].map(([r,z])=>ring(r,z));
+const facets=[];
+for(let i=1;i<rings.length;i++)for(let j=0;j<32;j++){
+ const a=rings[i-1],b=rings[i]; facets.push(...a[j],...a[j+1],...b[j],...b[j],...a[j+1],...b[j+1]);
+}
+const mesh=btoa(String.fromCharCode(...new Uint8Array(new Float32Array(facets).buffer)));
+const revision="8fa21d74".repeat(8),path="trophy-101mm.gcode";
+const model={kind:"model",mesh,revision,profile:{model:"Prusa MK2.5",volume:{width:250,height:200,depth:210,origin:"lowerleft"}}};
+const slice={...model,kind:"slice",layers:rings.slice(0,10).map((points,i)=>({number:i+1,paths:[points.map(([x,y,z])=>[125+x,105+y,z])]})),
+ estimates:[{label:"Trophy",material:"PLA",grams:22.2,seconds:9840,layer_mm:0.15,infill_percent:12,supports:false}]};
+add("preview","Model only",model);
+add("preview","Slice and layers",slice);
+add("preview","Highlighted move",{...slice,warning:"Priming move outside the bed",highlight:[[12,-3,0],[201,-3,0]]});
+add("preview","Compare estimates",{...slice,estimates:[...slice.estimates,{label:"Fine detail",seconds:14040,grams:23,layer_mm:0.1}]});
+add("preview","Paths only",{...slice,mesh:null});
+add("preview","No bed data",{kind:"model",revision});
+const upload={operation_id:"sample-upload",path,revision,total:8400000,sent:0};
+for(const [phase,label] of Object.entries({queued:"Queued",authorizing:"Mac login",sending:"Sending",awaiting_receipt:"Awaiting receipt",verifying:"Verify bytes",verified:"Verified",failed:"Failed",uncertain:"Uncertain"})){
+ const x={...upload,phase,sent:phase==="sending"?3200000:["queued","authorizing"].includes(phase)?0:upload.total,
+ bytes_per_second:520000,eta_seconds:10,received:["verified","verifying"].includes(phase),verified:phase==="verified"};
+ if(phase==="verified") {
+  for(const [title,mode] of [["Verified",""],["Revision changed","changed"],["Start unconfirmed","unconfirmed"],["Start rejected","reject"]])
+    add("transfer",title,x,mode,"Try Start print to simulate the response. Replay restores the initial state.");
+ }else add("transfer",label,x);
+}
+add("transfer","Stalled upload",{...upload,phase:"sending",sent:3200000},"stale");
+const job={selected_file:path,job_id:"demo-run",state:"printing",completion_percent:42.6,remaining_seconds:5640};
+const monitor={access_id:"fixture",events_connected:true,job,temperature_status:"observed",temperatures_c:{nozzle:{actual:208,target:210},bed:{actual:59,target:60}}};
+for(const state of ["idle","offline","starting","printing","pausing","paused","resuming","cancelling","finishing","error","unknown"]){
+ const empty=["idle","offline","unknown"].includes(state);
+ add("monitor",state[0].toUpperCase()+state.slice(1),{...monitor,job:empty?{state}:{...job,state},current_fault:state==="error"?"Temperature sensor fault":""});
+}
+for(const [terminal,evidence] of [["completed","PrintDone"],["cancelled","PrintCancelled"],["failed","PrintFailed"]])
+ add("monitor",terminal[0].toUpperCase()+terminal.slice(1),{...monitor,terminal:{terminal,evidence,path}});
+add("monitor","Run changed",{...monitor,tracked_job:"previous-run"});
+add("monitor","Events disconnected",{...monitor,events_connected:false});
+add("monitor","Missing reading",{...monitor,temperature_status:"unavailable"});
+add("monitor","Unknown reading age",{...monitor,temperature_status:"age_unknown"});
+add("monitor","No job data",{...monitor,job:null});
+add("monitor","Missing session",{...monitor,access_id:null});
+for(const [label,mode] of [["Camera snapshot","camera"],["Camera offline","noCamera"],["Stale job","stale"],["Access expired","expired"],["Control uncertain","uncertain"]])
+ add("monitor",label,monitor,mode,mode==="uncertain"?"Try Pause to simulate an uncertain response.":"");
+function snapshot(){
+ const canvas=document.createElement("canvas");canvas.width=640;canvas.height=340;
+ const c=canvas.getContext("2d");
+ c.fillStyle="#1e3434";c.fillRect(0,0,640,340);
+ c.fillStyle="#597977";c.fillRect(60,250,520,32);
+ for(let j=0;j<16;j++){c.fillStyle="#df9e31";c.fillRect(255+j*2,244-j*5,130-j*4,4)}
+ c.fillStyle="#abc1bf";c.fillRect(0,69,640,18);c.fillStyle="#111f22";c.fillRect(295,40,115,98);
+ c.fillStyle="#eab455";c.fillRect(337,138,30,25);c.fillStyle="#fff";c.font="16px monospace";c.fillText("SIMULATED CAMERA   /   "+new Date().toLocaleTimeString(),20,318);
+ return canvas.toDataURL("image/jpeg").split(",")[1];
+}
+let current=0,frame,fixture,n=0;
+const media=matchMedia("(prefers-color-scheme: dark)");
+function theme(){
+ const value=$("theme").value;
+ return value==="system"?(media.matches?"dark":"light"):value;
+}
+function updateTheme(){
+ document.documentElement.classList.toggle("dark",theme()==="dark");
+ if(frame)send({method:"ui/notifications/host-context-changed",params:{theme:theme()}});
+}
+$("theme").onchange=updateTheme;
+media.addEventListener("change",updateTheme);
+updateTheme();
+const now=()=>new Date().toISOString();
+function send(message){frame.contentWindow.postMessage({jsonrpc:"2.0",...message},"*")}
+window.onmessage=e=>{
+ if(e.source!==frame?.contentWindow)return;
+ const {id,method,params}=e.data,{mode,view}=states[current];
+ const reply=result=>send({id,result});
+ if(method==="ui/initialize")return reply({protocolVersion:"2026-01-26",hostCapabilities:{},hostContext:{theme:theme()}});
+ if(method==="ui/notifications/initialized")return send({method:"ui/notifications/tool-result",params:{structuredContent:fixture}});
+ if(method==="ui/notifications/size-changed"){frame.style.height=Math.min(2600,params.height+6)+"px";return}
+ if(method!=="tools/call")return;
+ const name=params.name;
+ let x={...fixture,observed_at:now(),sample_time:now()},meta={};
+ if(mode==="stale")x.error={code:"Stale · simulated connection loss"};
+ if(mode==="expired")x.error={code:"access_expired"};
+ if(name==="list_files")x.files=[{revision:mode==="changed"?"different":revision}];
+ if(name==="start_print"){
+   if(mode==="reject")x.error={code:"printer_busy"};
+   x.observed=mode!=="unconfirmed";x.job=job;
+ }
+ if(name==="operation_status"&&["failed","uncertain"].includes(x.phase))x.error={code:x.phase==="failed"?"verification_failed":"receipt_unknown"};
+ if(name==="get_camera"){
+   if(mode==="noCamera")x.error={code:"camera_unavailable"};
+   else {meta.snapshot=snapshot();x.captured_at=now()}
+ }
+ if(name==="control_print"){
+   const action=params.arguments.action;
+   x.observed=mode!=="uncertain";
+   if(x.observed){
+     x.job={...x.job,state:action==="pause"?"paused":action==="resume"?"printing":"idle"};
+     if(action==="cancel")x.terminal={terminal:"cancelled",evidence:"PrintCancelled",path};
+     fixture=x;
+   }
+ }
+ if(name==="monitor_print"||name==="get_job"){
+   n++;
+   x.temperatures_c={nozzle:{actual:Math.round(209+3*Math.sin(n)),target:210},bed:{actual:59+n%3,target:60}};
+ }
+ reply({structuredContent:x,_meta:meta,isError:!!x.error});
+};
+function button(label,selected,fn){
+ const btn=document.createElement("button");btn.textContent=label;btn.onclick=fn;
+ btn.setAttribute("aria-current",String(selected));return btn;
+}
+function show(i){
+ current=(i+states.length)%states.length;
+ const {view,label,data,mode,note}=states[current];
+ fixture={host:"demo.local",observed_at:now(),sample_time:now(),...structuredClone(data)};n=0;
+ $("title").textContent=label;$("index").textContent=(current+1)+" / "+states.length;
+ $("tabs").replaceChildren(...Object.entries(sections).map(([k,v])=>button(v,k===view,()=>show(states.findIndex(s=>s.view===k)))));
+ const group=states.filter(s=>s.view===view);
+ $("list").replaceChildren(...group.map((s,j)=>{
+   const b=button(s.label,s===states[current],()=>show(states.indexOf(s)));
+   const num=document.createElement("small");num.textContent=String(j+1).padStart(2,"0");b.prepend(num);return b;
+ }));
+ const active=$("list").querySelector("[aria-current=true]");
+ $("list").scrollTop=active.offsetTop-$("list").offsetTop-130;
+ $("choose").replaceChildren(...group.map(s=>new Option(s.label,states.indexOf(s),false,s===states[current])));
+ $("note").textContent=note||({setup:"Each example stays on the selected step. Approvals happen on the Mac.",preview:"Drag to rotate, scroll to zoom and double-click to reset.",transfer:"The transfer uses a simulated file and stays at the selected stage.",monitor:"Temperature readings accumulate every five seconds. Camera and job controls use simulated responses."})[view];
+ frame=document.createElement("iframe");frame.sandbox="allow-scripts";frame.title=label;
+ $("stage").replaceChildren(frame);
+ frame.srcdoc=apps[view]+(["camera","noCamera"].includes(mode)?'<script>const watch=new MutationObserver(()=>{const b=document.getElementById("camera");if(b){watch.disconnect();b.click()}});watch.observe(document.body,{subtree:true,childList:true})<\/script>':"");
+ history.replaceState(null,"","#"+(current+1));
+}
+$("count").textContent=states.length;
+$("choose").onchange=e=>show(Number(e.target.value));
+$("prev").onclick=()=>show(current-1);$("next").onclick=()=>show(current+1);$("reset").onclick=()=>show(current);
+document.onkeydown=e=>{if(e.target.tagName!=="SELECT"&&["ArrowLeft","ArrowRight"].includes(e.key))show(current+(e.key==="ArrowRight"?1:-1))};
+show(Number(location.hash.slice(1))-1>=0?Math.floor(Number(location.hash.slice(1)))-1:3);
+</script></html>

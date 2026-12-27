@@ -56,7 +56,7 @@ Use `codex mcp remove spoolup` or `claude mcp remove --scope user spoolup` in th
 
 1. Ask “Check my printer at octopi and tell me what you can verify. Make no changes.” For another managed hostname substitute its name. Compare the connection and active profile with OctoPrint. A missing dashboard alone never justifies installation.
 2. On a paired Mac, ask “Show the current job, bed and nozzle temperatures, and last known error.” Authenticate locally. Compare the gauges, zero values and selected file with the dashboard. A selected file can be idle. A prior MINTEMP BED message can coexist with a healthy current reading.
-3. Ask for a preview of a local STL or text G-code file with the slicer's layer paths and estimates. Inspect rotation, zoom, the first layer and any highlighted move. Withhold authorization to transfer or print during a read-only check.
+3. Ask for a preview of a local STL or text G-code file with the slicer's layer paths and estimates. Drag the preview to orbit, scroll to zoom and double-click to reset. With keyboard focus on the preview, use arrow keys to rotate, + and − to zoom, and Home to reset. Inspect the first layer and any highlighted move. Withhold authorization to transfer or print during a read-only check.
 4. If you want a snapshot, open the monitor's snapshot control or request a single image in chat. Hide and reopen the view. Check the timestamps. Close the view and call `logout` to release access. Nothing in this check should change the printer.
 
 For a separate **authorized print**, make the physical area ready, verify the active profile, material and slice, and avoid simultaneous control from other clients. Ask to upload the chosen revision. Expect receipt and hash verification before calling it transferred. Ask to print it or use Start in the view. Check the exact path, observed run and active state. Follow that run through a terminal event. Only request changes you intend to apply. A print can heat the printer and move axes. The existing setup and CLI commands never start prints.
@@ -65,12 +65,16 @@ For a separate **authorized print**, make the physical area ready, verify the ac
 
 Try “Help me get my printer online using SpoolUp MCP. Show setup progress as we go.” The initial status check is read-only and returns facts in chat. A confirmed fresh setup opens the setup view when the agent calls `provision` in a compatible host. Existing installations can start with individual operations. Each operation has its own view.
 
-- Watch the download byte count (and percentage when the server provides a total), image checks, local prompts, writing and verification. Expand **Setup activity** to review the stages seen so far. Cached images skip the download.
-- Approve only the intended card in the Mac dialog. Wait for **Card safely ejected** before moving it to the powered-off Pi. Even 100% verification alone is insufficient. The handoff stays visible during discovery.
+- Watch the download byte count (and percentage when the server provides a total), image checks, local prompts, writing and verification. Cached images skip the download.
+- Approve only the intended card in the Mac dialog. Wait for confirmation that the card was safely ejected before moving it to the powered-off Pi. Even 100% verification alone is insufficient. The handoff stays visible during discovery.
 - Follow Pi identity checks, OctoPrint setup and USB detection. Profile configuration and connection are separate requests. Verified communication does not establish physical readiness.
 - The view reads `operation_status` once per second while visible. Closing it stops observation and leaves setup running. Keep the MCP server alive. If updates stop, ask the agent to check the same operation ID. Never resubmit a write or connection to refresh the view.
 
 The `ui://spoolup/setup` resource is linked to `verify_image`, `install_image`, `provision`, `onboard_octoprint`, `detect_printers`, `configure_printer`, `connect_printer` and `verify_printer`. These tools default to `background: true` so the view can open immediately. In all clients, follow the returned `operation_id` until phase `complete` or `failed` and inspect the outcome, error and event. Text-only callers can set `background: false` for a synchronous result with progress notifications.
+
+### Preview a printer profile
+
+After confirming the stock model and 0.4 mm nozzle, call `configure_printer` with `{"host":"octopi","preset":"prusa-mk25","dry_run":true}` for an MK2.5. The MK2.5S uses `prusa-mk25s`. For modified hardware, replace the preset with a reviewed `profile` object following the [geometry example](onboarding.md#printer-onboarding). Saving requires a fresh `request_id`. Review validation guidance before correcting an input. Avoid guessing model names or retrying writes.
 
 ## Tool guide
 
@@ -84,7 +88,7 @@ Use `tools/list` for JSON input and output schemas, effects and local interactio
 | `inspect_octoprint`, `onboard_octoprint` | Inspect or continue an authorized installation. Never reflash to resume. |
 | `detect_printers`, `configure_printer`, `connect_printer`, `verify_printer` | Confirm hardware. Pass a preset or reviewed profile object. Use `dry_run` for preview. A serial connection requires an idle, safe printer and native approval. |
 | `open_dashboard`, `close_dashboard`, `show_credentials`, `local_terminal` | Browser with optional SSH tunnel, tunnel closure, local login dialog, or visible wizard/managed SSH terminal. The agent gets no shell command argument or password. |
-| `operation_status`, `logout` | Read by operation ID without resubmission, or release a host's session and browser forward. |
+| `operation_status`, `logout` | In chat use `wait_seconds: 20` to wait for the next stage or outcome, returning the latest snapshot on timeout. Omit it for immediate reads in the view. Read by operation ID without resubmission, or release a host's session and browser forward. |
 | `get_printer`, `get_job`, `list_files` | Active geometry, storage, camera capability, faults, selected file, progress, remaining seconds and temperature freshness. Lists stop at 500 entries. Pass `folder` to narrow the list or `path` to hash one remote file for Start. |
 | `preview_print` | Supply a local `file`, optional STL `model` for a slice, estimates, layer polylines, warning and highlighted move. |
 | `upload_file` | Supply a local .gcode file and preferably its preview revision. Optional `destination` is a simple basename prefix. Poll `operation_status` with the returned `operation_id`. |
