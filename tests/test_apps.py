@@ -238,6 +238,38 @@ class Apps(unittest.TestCase):
         self.advance(20000)
         self.assertEqual(len(self.times("monitor_print")), count)
 
+    def test_monitor_startup_and_faults(self):
+        self.open("monitor", {})
+        self.page.evaluate("window.delay=true")
+        for state, status, temps, fault, title in [
+            ("printing", "observed", {"bed": 42}, None, "Bed below target"),
+            ("printing", "observed", {"tool1": 30}, None, "Nozzle 1 below target"),
+            ("printing", "observed", {"bed": 36, "tool1": 24}, None, "Heaters below target"),
+            ("printing", "observed", {"bed": 59}, None, "Waiting for print progress"),
+            ("printing", "age_unknown", {"bed": 22}, None, "Waiting for print progress"),
+            ("printing", "stale", {}, None, "Waiting for print progress"),
+            ("paused", "observed", {"bed": 30}, None, "Paused"),
+            ("error", "unavailable", {}, "MINTEMP BED", "Printer fault"),
+            ("error", "unavailable", {}, "printer_error", "Printer fault"),
+        ]:
+            self.page.evaluate(
+                """([state,status,temps,fault])=>{
+                  const r=job()
+                  r.job.state=state
+                  r.job.completion_percent=0
+                  r.current_fault=fault
+                  r.temperature_status=status
+                  r.temperatures_c=Object.fromEntries(Object.entries(temps)
+                    .map(([k,actual])=>[k,{actual,target:60}]))
+                  push({method:'ui/notifications/tool-result',params:{structuredContent:r}})
+                }""",
+                [state, status, temps, fault],
+            )
+            self.advance(0)
+            self.assertEqual(self.f.inner_text("#state"), title)
+            expected = "Bed temperature below minimum · MINTEMP BED" if fault == "MINTEMP BED" else ""
+            self.assertEqual(self.f.inner_text("#fault"), expected)
+
     def test_monitor(self):
         self.open("monitor", {})
         self.f.evaluate("document.querySelector('#camera').click()")

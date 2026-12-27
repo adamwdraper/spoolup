@@ -107,10 +107,13 @@ for(const [phase,label] of Object.entries({queued:"Queued",authorizing:"Mac logi
 }
 add("transfer","Stalled upload",{...upload,phase:"sending",sent:3200000},"stale");
 const job={selected_file:path,job_id:"demo-run",state:"printing",completion_percent:42.6,remaining_seconds:5640};
-const monitor={access_id:"fixture",events_connected:true,job,temperature_status:"observed",temperatures_c:{nozzle:{actual:208,target:210},bed:{actual:59,target:60}}};
+const monitor={access_id:"fixture",events_connected:true,job,temperature_status:"observed",temperatures_c:{tool0:{actual:208,target:210},bed:{actual:59,target:60}}};
+for(const [name,actual] of [["Bed below target",42],["Waiting for progress",60]]){
+ add("monitor",name,{...monitor,job:{...job,completion_percent:0,remaining_seconds:null},temperatures_c:{...monitor.temperatures_c,bed:{actual,target:60}}});
+}
 for(const state of ["idle","offline","starting","printing","pausing","paused","resuming","cancelling","finishing","error","unknown"]){
- const empty=["idle","offline","unknown"].includes(state);
- add("monitor",state[0].toUpperCase()+state.slice(1),{...monitor,job:empty?{state}:{...job,state},current_fault:state==="error"?"Temperature sensor fault":""});
+ const empty=["idle","offline","unknown","error"].includes(state);
+ add("monitor",state[0].toUpperCase()+state.slice(1),{...monitor,job:empty?{state}:{...job,state},current_fault:state==="error"?"MINTEMP BED":""});
 }
 for(const [terminal,evidence] of [["completed","PrintDone"],["cancelled","PrintCancelled"],["failed","PrintFailed"]])
  add("monitor",terminal[0].toUpperCase()+terminal.slice(1),{...monitor,terminal:{terminal,evidence,path}});
@@ -180,7 +183,7 @@ window.onmessage=e=>{
  }
  if(name==="monitor_print"||name==="get_job"){
    n++;
-   x.temperatures_c={nozzle:{actual:Math.round(209+3*Math.sin(n)),target:210},bed:{actual:59+n%3,target:60}};
+   if(x.job?.completion_percent!==0)x.temperatures_c={tool0:{actual:Math.round(209+3*Math.sin(n)),target:210},bed:{actual:59+n%3,target:60}};
  }
  reply({structuredContent:x,_meta:meta,isError:!!x.error});
 };

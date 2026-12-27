@@ -212,13 +212,47 @@ function transfer(d) {
   };
   if (!document.hidden) resume();
 }
+function heaterName(key) {
+  if (key === "bed") return "Bed";
+  if (key === "chamber") return "Chamber";
+  return key.replace(/^tool(\d+)$/, "Nozzle $1");
+}
+
+function monitorTitle(x) {
+  if (x.terminal) return x.terminal.terminal;
+  const j = x.job;
+  if (x.current_fault || j.state === "error") return "Printer fault";
+  if (j.state !== "printing" || j.completion_percent !== 0) return j.state;
+  // A target alone doesn't establish heating, motion or first-layer success.
+  if (x.temperature_status === "observed") {
+    const below = Object.entries(x.temperatures_c || {}).filter(
+      ([, v]) => v.target > 0 && Number.isFinite(v.actual) && v.target - v.actual > 2,
+    );
+    if (below.length > 1) return "Heaters below target";
+    if (below.length) return heaterName(below[0][0]) + " below target";
+  }
+  return "Waiting for print progress";
+}
+
+function faultDetail(code) {
+  if (!code || code === "printer_error") return "";
+  const part = code.endsWith(" BED") ? "Bed temperature" : "Temperature";
+  const message = {
+    MINTEMP: part + " below minimum",
+    MAXTEMP: part + " above maximum",
+    "THERMAL RUNAWAY": part + " control fault",
+    "HEATING FAILED": "Heating failed",
+  }[code.replace(/ BED$/, "")];
+  return message ? message + " · " + code : code;
+}
+
 function monitor(d) {
   el("content").innerHTML = `
     <section>
       <div class="row"><h1 id="state"></h1><span class="metric" id="pct"></span></div>
       <progress id="bar" aria-label="Print completion"></progress>
       <div class="row"><p id="file"></p><small id="eta"></small></div>
-      <p class="warn" id="fault"></p>
+      <p class="warn" id="fault" role="status"></p>
       <nav id="controls"><button class="primary" id="pause" disabled>Pause</button><button id="cancel" disabled class="danger">Cancel print</button></nav>
       <p id="action" role="status"></p>
     </section>
@@ -281,7 +315,7 @@ function monitor(d) {
       const line = document.createElement("p"),
         v = values[key];
       line.textContent =
-        key.charAt(0).toUpperCase() + key.slice(1) + " " + (v.actual ?? "—") + " / " + (v.target ?? "—") + " °C";
+        heaterName(key) + " " + (v.actual ?? "—") + " / " + (v.target ?? "—") + " °C";
       c.strokeStyle = color(["foreground", "muted-foreground", "ring", "chart-3"][i % 4]);
       line.style.setProperty("--series", c.strokeStyle);
       el("temps").append(line);
@@ -324,6 +358,7 @@ function monitor(d) {
     last = x;
     if (!j) {
       text("state", "Job unavailable");
+      text("fault", "");
       el("controls").hidden = el("bar").hidden = true;
       stale("Observation unavailable");
       return;
@@ -339,7 +374,7 @@ function monitor(d) {
             ? "Event stream disconnected"
             : "",
     );
-    text("state", x.terminal?.terminal || j.state);
+    text("state", monitorTitle(x));
     text("file", x.terminal?.path || j.selected_file || "No file selected");
     text("stamp", x.sample_time ? "Updated " + time(x.sample_time) : "");
     el("stamp").title = ref ? "Run " + ref : "Run identity unknown";
@@ -352,7 +387,7 @@ function monitor(d) {
     if (x.terminal || j.completion_percent == null) el("bar").removeAttribute("value");
     else el("bar").value = j.completion_percent / 100;
     text("eta", x.terminal || j.remaining_seconds == null ? "" : duration(j.remaining_seconds) + " left");
-    text("fault", x.current_fault || "");
+    text("fault", faultDetail(x.current_fault));
     chart(x);
     disable();
     if (x.terminal) {
@@ -488,7 +523,8 @@ function preview(d) {
     "legend",
     [
       facets.length ? "Centered model" : "No model geometry",
-      layers.length ? "Layer paths" : "No layer paths",
+      facets.length && !layers.length ? "Drag to rotate · Scroll to zoom" : "",
+      layers.length ? "Layer paths" : d.kind === "slice" ? "No layer paths supplied" : "",
       d.highlight ? "Highlighted move" : "",
     ]
       .filter(Boolean)

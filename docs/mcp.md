@@ -155,3 +155,8 @@ The first estimate describes the requested revision. The viewer centers STL geom
 | Simulated clock in Chromium | 1 s setup polling, 800 ms transfer interval, 5 s job and snapshot intervals, separate failures, stale state, expiry, hide, return, teardown and terminal stop | Wall-clock latency on real hardware |
 
 These checks used fixtures. Desktop demonstrations, fresh agent conversations, actual notification delivery, physical provisioning, active OctoPrint and live prints remain separate manual checks. See the [evaluation scorecard](agent-evaluations.md) and [test instructions](development.md).
+
+
+### Reading the monitor at startup
+
+When OctoPrint reports printing at 0%, the card waits for reported progress. It names heaters more than 2 °C below a positive target only with fresh readings. This display threshold doesn't establish a fault, active heating or first-layer success. Nozzle numbers follow OctoPrint tool indices. Current faults use the available printer code, with a generic heading for unknown errors. A confirmed job outcome takes precedence.
