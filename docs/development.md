@@ -61,6 +61,8 @@ mkdir -p .venv/bridge
 git diff --check
 ```
 
+With Codex installed, run `.venv/bin/python tests/codex_smoke.py` before shipping MCP changes. The real Codex app server uses a temporary registration, reads all four views and calls `operation_status` with a synthetic ID in an ephemeral thread. This tests client-side protocol validation without a model turn or printer access.
+
 Verify that no tests were skipped. The suite uses synthetic events over a Unix socket, concurrent publication in a temporary folder and mock printer calls. The CLI and wizard stay independent of MCP dependencies. The [compatibility table](mcp.md#compatibility-and-test-record) distinguishes the official Apps bridge from a desktop client.
 
 For a registration smoke test, use an isolated home with temporary `CODEX_HOME` and `CLAUDE_CONFIG_DIR` directories. Follow the [native registration guide](mcp.md#install-with-the-current-harness). Check the absolute executable, inspect tools and resources, then unregister the test entry. Keep the user's real settings unchanged.

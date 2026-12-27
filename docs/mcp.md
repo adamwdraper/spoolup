@@ -142,7 +142,7 @@ The first estimate describes the requested revision. The viewer centers STL geom
 
 | Environment | Verified | Still to check |
 | --- | --- | --- |
-| Codex CLI 0.180.0 | Native add, get and remove with an isolated configuration and an archive install | Codex Desktop version, rendering, real permissions and later delivery |
+| Codex CLI 0.180.0 | Native add, get and remove, app-server discovery of 27 tools, four UI resource reads and a synthetic tool call | Codex Desktop version, rendering, real permissions and later delivery |
 | Claude Code 2.1.358 | Native user-scoped add, get and remove in an isolated home | The temporary folder was untrusted, so Claude skipped its connection check |
 | Claude Desktop 19.39161.7 present | Separate client, no registration attempted | Desktop launch, rendering, tool calls and delivery |
 | Python MCP client 1.30.0 | 2025-11-25 initialization, discovery, resources and synthetic trophy over stdio | No visual rendering in this client |

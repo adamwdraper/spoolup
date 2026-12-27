@@ -141,6 +141,8 @@ class Foundation(unittest.TestCase):
                         "tools/call",
                         {"name": "operation_status", "arguments": {"operation_id": "unknown-id"}},
                     ),
+                    ("resources/templates/list", {}),
+                    ("resources/read", {"uri": "ui://spoolup/setup"}),
                 ]
             )
         ]
@@ -158,6 +160,11 @@ class Foundation(unittest.TestCase):
         self.assertEqual(len(results[1]["tools"]), len(self.r.tools))
         self.assertEqual(len(results[2]["resources"]), 4)
         self.assertTrue(results[3]["isError"])
+        self.assertNotIn("ttlMs", results[3])
+        for i in (0, 1, 2, 4, 5):
+            self.assertEqual(results[i]["ttlMs"], 0)
+            self.assertEqual(results[i]["cacheScope"], "private")
+            self.assertEqual(results[i]["_meta"][server.PREFIX + "serverInfo"], server.INFO)
         self.assertTrue(all(r["resultType"] == "complete" for r in results.values()))
 
     def test_private_event_transport(self):
