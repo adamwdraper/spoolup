@@ -61,6 +61,73 @@ class Foundation(unittest.TestCase):
         self.assertEqual(events[-1]["event"]["action"], "unlock_octoprint")
         self.assertNotIn("synthetic-private", json.dumps([events, result, cancel]))
 
+    def test_snapshot_timeout_preserves_live_job(self):
+        from unittest.mock import MagicMock
+
+        from spoolup import transport
+        from spoolup.mcp.events import Events
+
+        api = transport.Session("first")
+        api.forward = contextlib.ExitStack()
+        self.addCleanup(api.forward.close)
+        events = api.events = Events()
+        events.connected = True
+        payload = {"origin": "local", "path": "part.gcode", "size": 42}
+        events.receive("PrintStarted", payload)
+        job_id = events.active["job_id"]
+        conn = MagicMock()
+        conn.getresponse.side_effect = TimeoutError()
+        with (
+            patch.object(runtime, "trust", return_value="same"),
+            patch.object(runtime.printer, "new_login", return_value=contextlib.nullcontext(api)),
+            patch.object(runtime.printer, "tunnel") as tunnel,
+            patch.object(transport, "LocalConnection", return_value=conn),
+        ):
+            result = self.r.call("get_camera", {"host": "demo"})
+            self.assertEqual(result["error"]["code"], "invalid_snapshot")
+            with self.r.session("demo", api.access_id) as resumed:
+                self.assertIs(resumed.events, events)
+                self.assertEqual(resumed.events.active["job_id"], job_id)
+                events.receive("PrintDone", payload)
+                self.assertEqual(resumed.events.finished[job_id]["terminal"], "completed")
+            tunnel.assert_not_called()
+
+            # The listener can discover a dead forward after the HTTP timeout.
+            events.connected = False
+            tunnel.return_value = contextlib.nullcontext("second")
+            with self.r.session("demo", api.access_id) as resumed:
+                self.assertEqual(resumed.endpoint, "second")
+                self.assertFalse(hasattr(resumed, "events"))
+            tunnel.assert_called_once_with("demo")
+
+    def test_truncated_revision_reopens_forward_on_next_request(self):
+        from unittest.mock import MagicMock
+
+        from spoolup import transport
+
+        api = transport.Session("first")
+        api.forward = contextlib.ExitStack()
+        self.addCleanup(api.forward.close)
+        conn = MagicMock()
+        response = conn.getresponse.return_value
+        response.status = 200
+        response.length = 10
+        response.read.side_effect = [b"short", b""]
+        with (
+            patch.object(runtime, "trust", return_value="same"),
+            patch.object(runtime.printer, "new_login", return_value=contextlib.nullcontext(api)),
+            patch.object(runtime.printer, "tunnel", return_value=contextlib.nullcontext("second")) as tunnel,
+            patch.object(transport, "LocalConnection", return_value=conn),
+        ):
+            with self.assertRaisesRegex(runtime.Intervention, "disconnected"):
+                with self.r.session("demo"):
+                    api.revision("part.gcode")
+            tunnel.assert_not_called()
+            with self.r.session("demo", api.access_id) as resumed:
+                self.assertEqual(resumed.endpoint, "second")
+            conn.request.assert_called_once()
+            tunnel.assert_called_once_with("demo")
+
     def test_lost_forward_keeps_login_without_repeating_dispatch(self):
         from unittest.mock import MagicMock
 

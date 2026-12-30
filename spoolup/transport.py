@@ -117,17 +117,18 @@ class Session:
     def __init__(self, endpoint):
         self.endpoint = endpoint
         self.cookies = SimpleCookie()
-        self.disconnected = False
+        self.http_failed = False
 
     @contextlib.contextmanager
     def _connection(self):
         # Job dispatch can absorb the exception to report an uncertain write.
-        # Record transport loss here without ever retrying the HTTP request.
+        # A failed HTTP channel alone does not prove the SSH forward died.
         try:
             with contextlib.closing(LocalConnection(self.endpoint)) as conn:
                 yield conn
+            self.http_failed = False
         except (OSError, http.client.HTTPException):
-            self.disconnected = True
+            self.http_failed = True
             raise
 
     def request(self, path, payload=None):
@@ -148,6 +149,8 @@ class Session:
             while chunk := response.read(131072):
                 total += len(chunk)
                 digest.update(chunk)
+            if expected is not None and total < expected:
+                raise http.client.IncompleteRead(b"", expected - total)
             if not total or total != expected:
                 raise Intervention("invalid_download", "Could not verify the slice.")
             return digest.hexdigest()

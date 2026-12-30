@@ -52,6 +52,20 @@ def failure(code, uncertain=False):
     }
 
 
+def close_failed_forward(api):
+    # Each HTTP request uses its own SSH channel. A stalled camera can leave
+    # the event stream healthy. Recheck on entry if the listener exits later.
+    if not getattr(api, "http_failed", False):
+        return
+    if getattr(getattr(api, "events", None), "connected", False):
+        return
+    api.forward.close()
+    if hasattr(api, "events"):
+        del api.events
+    api.http_failed = False
+    api.disconnected = True
+
+
 class Runtime:
     def __init__(self, root=None, ttl=8 * 3600):
         self.root = root or Path.home() / ".spoolup-mcp"
@@ -170,6 +184,7 @@ class Runtime:
                         api,
                     )
             api = self.sessions[host][3]
+            close_failed_forward(api)
             try:
                 if getattr(api, "disconnected", False):
                     # Only a subsequent call opens a new pinned forward. Keep the
@@ -204,10 +219,7 @@ class Runtime:
             except (OSError, http.client.HTTPException):
                 raise Intervention("disconnected", "Check the private OctoPrint connection.")
             finally:
-                if getattr(api, "disconnected", False):
-                    api.forward.close()
-                    if hasattr(api, "events"):
-                        del api.events
+                close_failed_forward(api)
 
     @contextlib.contextmanager
     def guard(self, host, name, args):
