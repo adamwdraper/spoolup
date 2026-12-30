@@ -218,6 +218,13 @@ function heaterName(key) {
   return key.replace(/^tool(\d+)$/, "Nozzle $1");
 }
 
+function heaterColor(key) {
+  if (key === "bed") return color("chart-2");
+  if (key === "chamber") return color("chart-3");
+  const tool = Number(/^tool(\d+)$/.exec(key)?.[1] ?? 0);
+  return color(["chart-1", "chart-4", "chart-5"][tool % 3]);
+}
+
 function monitorTitle(x) {
   if (x.terminal) return x.terminal.terminal;
   const j = x.job;
@@ -311,12 +318,12 @@ function monitor(d) {
       100,
       ...history.flatMap((row) => Object.values(row).flatMap((v) => [v.actual, v.target])),
     );
-    for (const [i, key] of Object.keys(values).entries()) {
+    for (const key of Object.keys(values)) {
       const line = document.createElement("p"),
         v = values[key];
       line.textContent =
         heaterName(key) + " " + (v.actual ?? "—") + " / " + (v.target ?? "—") + " °C";
-      c.strokeStyle = color(["foreground", "muted-foreground", "ring", "chart-3"][i % 4]);
+      c.strokeStyle = heaterColor(key);
       line.style.setProperty("--series", c.strokeStyle);
       el("temps").append(line);
       for (const kind of ["actual", "target"]) {
