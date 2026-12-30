@@ -238,6 +238,30 @@ class Apps(unittest.TestCase):
         self.advance(20000)
         self.assertEqual(len(self.times("monitor_print")), count)
 
+    def test_monitor_heater_colors(self):
+        self.open("monitor", {})
+        self.page.evaluate("window.delay=true")
+
+        def swatches(keys):
+            self.page.evaluate(
+                """keys=>{
+                  const r=job()
+                  r.temperatures_c=Object.fromEntries(keys.map(k=>[k,{actual:40,target:60}]))
+                  push({method:'ui/notifications/tool-result',params:{structuredContent:r}})
+                }""", keys,
+            )
+            self.advance(0)
+            return self.f.locator("#temps p").evaluate_all(
+                "rows=>rows.map(row=>getComputedStyle(row,'::before').backgroundColor)"
+            )
+
+        keys = ["tool0", "bed", "chamber", "tool1", "tool2"]
+        for theme in ("light", "dark"):
+            self.page.emulate_media(color_scheme=theme)
+            colors = swatches(keys)
+            self.assertEqual(len(set(colors)), len(keys))
+            self.assertEqual(swatches(["bed", "tool0"]), [colors[1], colors[0]])
+
     def test_monitor_startup_and_faults(self):
         self.open("monitor", {})
         self.page.evaluate("window.delay=true")
