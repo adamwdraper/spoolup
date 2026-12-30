@@ -61,6 +61,123 @@ class Foundation(unittest.TestCase):
         self.assertEqual(events[-1]["event"]["action"], "unlock_octoprint")
         self.assertNotIn("synthetic-private", json.dumps([events, result, cancel]))
 
+    def test_snapshot_timeout_preserves_live_job(self):
+        from unittest.mock import MagicMock
+
+        from spoolup import transport
+        from spoolup.mcp.events import Events
+
+        api = transport.Session("first")
+        api.forward = contextlib.ExitStack()
+        self.addCleanup(api.forward.close)
+        events = api.events = Events()
+        events.connected = True
+        payload = {"origin": "local", "path": "part.gcode", "size": 42}
+        events.receive("PrintStarted", payload)
+        job_id = events.active["job_id"]
+        conn = MagicMock()
+        conn.getresponse.side_effect = TimeoutError()
+        with (
+            patch.object(runtime, "trust", return_value="same"),
+            patch.object(runtime.printer, "new_login", return_value=contextlib.nullcontext(api)),
+            patch.object(runtime.printer, "tunnel") as tunnel,
+            patch.object(transport, "LocalConnection", return_value=conn),
+        ):
+            result = self.r.call("get_camera", {"host": "demo"})
+            self.assertEqual(result["error"]["code"], "invalid_snapshot")
+            with self.r.session("demo", api.access_id) as resumed:
+                self.assertIs(resumed.events, events)
+                self.assertEqual(resumed.events.active["job_id"], job_id)
+                events.receive("PrintDone", payload)
+                self.assertEqual(resumed.events.finished[job_id]["terminal"], "completed")
+            tunnel.assert_not_called()
+
+            # The listener can discover a dead forward after the HTTP timeout.
+            events.connected = False
+            tunnel.return_value = contextlib.nullcontext("second")
+            with self.r.session("demo", api.access_id) as resumed:
+                self.assertEqual(resumed.endpoint, "second")
+                self.assertFalse(hasattr(resumed, "events"))
+            tunnel.assert_called_once_with("demo")
+
+    def test_truncated_revision_reopens_forward_on_next_request(self):
+        from unittest.mock import MagicMock
+
+        from spoolup import transport
+
+        api = transport.Session("first")
+        api.forward = contextlib.ExitStack()
+        self.addCleanup(api.forward.close)
+        conn = MagicMock()
+        response = conn.getresponse.return_value
+        response.status = 200
+        response.length = 10
+        response.read.side_effect = [b"short", b""]
+        with (
+            patch.object(runtime, "trust", return_value="same"),
+            patch.object(runtime.printer, "new_login", return_value=contextlib.nullcontext(api)),
+            patch.object(runtime.printer, "tunnel", return_value=contextlib.nullcontext("second")) as tunnel,
+            patch.object(transport, "LocalConnection", return_value=conn),
+        ):
+            with self.assertRaisesRegex(runtime.Intervention, "disconnected"):
+                with self.r.session("demo"):
+                    api.revision("part.gcode")
+            tunnel.assert_not_called()
+            with self.r.session("demo", api.access_id) as resumed:
+                self.assertEqual(resumed.endpoint, "second")
+            conn.request.assert_called_once()
+            tunnel.assert_called_once_with("demo")
+
+    def test_lost_forward_keeps_login_without_repeating_dispatch(self):
+        from unittest.mock import MagicMock
+
+        from spoolup import transport
+
+        api = transport.Session("first")
+        api.cookies.load("csrf_token_P5000=synthetic")
+        conn = MagicMock()
+        conn.getresponse.side_effect = TimeoutError()
+        with (
+            patch.object(runtime, "trust", return_value="same"),
+            patch.object(runtime.printer, "tunnel", side_effect=[
+                contextlib.nullcontext("first"), contextlib.nullcontext("second")
+            ]) as tunnel,
+            patch.object(runtime.printer, "Session", return_value=api),
+            patch.object(runtime.printer.onboarding, "dialog", return_value="synthetic") as prompt,
+            patch.object(runtime.printer.onboarding, "first_run", return_value=False),
+            patch.object(runtime.printer.agent, "emit"),
+            patch.object(transport, "LocalConnection", return_value=conn),
+        ):
+            with patch.object(api, "request", side_effect=[
+                {}, {"name": "admin", "groups": ["admins"], "session": "synthetic"}
+            ]):
+                with self.r.session("demo"):
+                    deadline = self.r.sessions["demo"][1]
+                    access = api.access_id
+            with self.r.session("demo", access):
+                api.events = object()
+                with self.assertRaises(TimeoutError):
+                    api.request("/api/job", {"command": "cancel"})
+            tunnel.assert_called_once()
+            self.assertFalse(hasattr(api, "events"))
+            with self.assertRaisesRegex(runtime.Intervention, "access_expired"):
+                with self.r.session("demo", access) as resumed:
+                    self.assertIs(api, resumed)
+                    self.assertEqual(resumed.endpoint, "second")
+                    self.assertEqual(self.r.sessions["demo"][1], deadline)
+                    self.assertEqual(resumed.cookies["csrf_token_P5000"].value, "synthetic")
+                    conn.request.assert_called_once()
+                    conn.getresponse.side_effect = None
+                    conn.getresponse.return_value.status = 401
+                    resumed.request("/api/job")
+            self.assertEqual([call.args[0] for call in conn.request.call_args_list], [
+                "POST", "GET", "POST"  # Dispatch, fresh read, best-effort logout.
+            ])
+            self.assertEqual(conn.request.call_args.args[1], "/api/logout")
+            self.assertNotIn("demo", self.r.sessions)
+            prompt.assert_called_once()
+            self.assertEqual(tunnel.call_count, 2)
+
     def test_discovery(self):
         self.assertIn("get_status", self.r.tools)
         for spec in self.r.tools.values():
