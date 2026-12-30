@@ -65,7 +65,7 @@ class Events:
             max_size=4000000,
             proxy=None,
         )
-        api.resources.callback(ws.close)
+        getattr(api, "forward", api.resources).callback(ws.close)
         self.socket = ws
         if "connected" not in json.loads(ws.recv(timeout=5)):
             raise Intervention("events_unavailable")

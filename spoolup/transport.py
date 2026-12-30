@@ -117,6 +117,18 @@ class Session:
     def __init__(self, endpoint):
         self.endpoint = endpoint
         self.cookies = SimpleCookie()
+        self.disconnected = False
+
+    @contextlib.contextmanager
+    def _connection(self):
+        # Job dispatch can absorb the exception to report an uncertain write.
+        # Record transport loss here without ever retrying the HTTP request.
+        try:
+            with contextlib.closing(LocalConnection(self.endpoint)) as conn:
+                yield conn
+        except (OSError, http.client.HTTPException):
+            self.disconnected = True
+            raise
 
     def request(self, path, payload=None):
         body = None if payload is None else json.dumps(payload)
@@ -125,7 +137,7 @@ class Session:
     def revision(self, path):
         headers = {"Host": "127.0.0.1:5000",
                    "Cookie": "; ".join(f"{c.key}={c.coded_value}" for c in self.cookies.values())}
-        with contextlib.closing(LocalConnection(self.endpoint)) as conn:
+        with self._connection() as conn:
             conn.request("GET", "/downloads/files/local/" + quote(path), headers=headers)
             response = conn.getresponse()
             if response.status != 200:
@@ -149,7 +161,7 @@ class Session:
         if body is not None:
             headers["X-CSRF-Token"] = self.cookies["csrf_token_P5000"].value
             headers["Content-Type"] = content_type
-        with contextlib.closing(LocalConnection(self.endpoint)) as conn:
+        with self._connection() as conn:
             conn.request("GET" if body is None else "POST", path, body, headers)
             response = conn.getresponse()
             if path == "/" and response.status == 302 and response.getheader("Location", "").startswith("/login/?"):

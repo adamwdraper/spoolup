@@ -121,8 +121,9 @@ def login(host):
 @contextlib.contextmanager
 def new_login(host):
     report.observe(octoprint="unknown")
-    with tunnel(host) as endpoint:
-        api = Session(endpoint)
+    with contextlib.ExitStack() as forward:
+        api = Session(forward.enter_context(tunnel(host)))
+        api.forward = forward
         api.request("/login/")
         report.observe(octoprint="verified")
         agent.emit("waiting", action="unlock_octoprint", guidance="Authenticate on the Mac to use the saved login.")
@@ -137,8 +138,9 @@ def new_login(host):
             del password, user
             yield api
         finally:
-            with contextlib.suppress(Exception):
-                api.request("/api/logout", {})
+            if not getattr(api, "disconnected", False):
+                with contextlib.suppress(Exception):
+                    api.request("/api/logout", {})
 
 
 def run(args):

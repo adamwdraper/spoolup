@@ -3,6 +3,7 @@
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import os
 import secrets
 import threading
@@ -168,8 +169,20 @@ class Runtime:
                         identity,
                         api,
                     )
+            api = self.sessions[host][3]
             try:
-                yield self.sessions[host][3]
+                if getattr(api, "disconnected", False):
+                    # Only a subsequent call opens a new pinned forward. Keep the
+                    # original cookie and deadline, never the previous run identity.
+                    api.endpoint = api.forward.enter_context(printer.tunnel(host))
+                    if trust(host) != identity:
+                        raise Intervention(
+                            "host_key_changed", "Stop and verify the saved Pi identity."
+                        )
+                    if time.monotonic() >= self.sessions[host][1]:
+                        raise Intervention("access_expired")
+                    api.disconnected = False
+                yield api
             except ResponseError as exc:
                 if exc.status == 401:
                     self.logout(host)
@@ -183,12 +196,18 @@ class Runtime:
                     "Check OctoPrint access.",
                 )
             except Intervention as exc:
-                if exc.args[0] in ("access_expired", "check_octoprint", "check_login"):
+                if exc.args[0] in (
+                    "access_expired", "check_octoprint", "check_login", "host_key_changed"
+                ):
                     self.logout(host)
                 raise
-            except (OSError, ConnectionError):
-                self.logout(host)
+            except (OSError, http.client.HTTPException):
                 raise Intervention("disconnected", "Check the private OctoPrint connection.")
+            finally:
+                if getattr(api, "disconnected", False):
+                    api.forward.close()
+                    if hasattr(api, "events"):
+                        del api.events
 
     @contextlib.contextmanager
     def guard(self, host, name, args):
