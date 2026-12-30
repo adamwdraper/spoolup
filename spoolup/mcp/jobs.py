@@ -166,10 +166,14 @@ def optional(api, path, issues=None):
         return {}
 
 
-def profile(api, issues=None):
+def profile(api, issues=None, *, require_active=False):
     current = api.request("/api/connection")["current"]
     profiles = optional(api, "/api/printerprofiles", issues).get("profiles", {})
-    p = profiles.get(current.get("profile"), {})
+    active = current.get("profile")
+    p = profiles.get(active, {})
+    if require_active and (not isinstance(active, str) or not active.strip()
+                           or not isinstance(p, dict) or p.get("id") != active):
+        raise Intervention("profile_unavailable")
     volume = p.get("volume", {})
     extruder = p.get("extruder", {})
     return {
@@ -384,7 +388,7 @@ def run(runtime, name, args, update, cancel):
             elif name == "list_files":
                 result = files.listing(api, args)
             elif name == "prepare_print":
-                details = profile(api)
+                details = profile(api, require_active=True)
                 update(dict(details, phase="preparing"))
                 result = files.upload(api, args, update)
                 result.update(details)
@@ -392,7 +396,7 @@ def run(runtime, name, args, update, cancel):
                 result = camera(api, args)
             elif name in ("start_print", "control_print"):
                 if name == "start_print":
-                    if profile(api)["profile"] != args["_profile"]:
+                    if profile(api, require_active=True)["profile"] != args["_profile"]:
                         raise Intervention("profile_changed")
                 result = action(api, args, cancel)
             else:

@@ -34,6 +34,7 @@ def setting(comment, facts):
 def inspect(source):
     layers, facts = [], {}
     pos = dict.fromkeys("XYZE", 0.0)
+    offsets = dict.fromkeys("XYZE", 0.0)
     xyz_relative = e_relative = marked = partial = False
     category = "other"
     layer = None
@@ -102,12 +103,17 @@ def inspect(source):
                 partial = True
                 continue
             if cmd == "G92":
-                pos.update(axes)
+                # XYZ stay in bed coordinates. E only tracks extrusion deltas.
+                for k, value in axes.items():
+                    if k == "E":
+                        pos[k] = value
+                    else:
+                        offsets[k] = pos[k] - value
                 continue
             prev = pos.copy()
             for k, value in axes.items():
                 relative = e_relative if k == "E" else xyz_relative
-                pos[k] = round(pos[k] + value if relative else value, 6)
+                pos[k] = round((pos[k] if relative else offsets[k]) + value, 6)
             if cmd in ("G2", "G3"):
                 partial = True
                 continue

@@ -39,6 +39,8 @@ function review(d, updateProfile) {
     if (x.review_state === "superseded") return finish("Superseded by a newer preview");
     if (x.review_state === "unconfirmed") return finish("Start unconfirmed", "Check the job in chat.");
     if (x.review_state) return finish("Start already requested", "Check the job in chat.");
+    if (x.error?.code === "profile_unavailable")
+      return finish("Printer profile unavailable", "Check the active profile and OctoPrint permissions.");
     if (x.error)
       return finish(x.phase === "uncertain" ? "Receipt unconfirmed" : "Transfer stopped", x.error.code);
     if (x.phase === "preview_only") {
@@ -153,6 +155,7 @@ function review(d, updateProfile) {
         access_expired: "Access expired",
         review_mismatch: "File no longer matches this preview",
         profile_changed: "Printer profile changed",
+        profile_unavailable: "Printer profile unavailable",
         not_idle: "Printer is busy",
       };
       finish(messages[e.message] || "Start unconfirmed", "Check the file and printer in chat.");

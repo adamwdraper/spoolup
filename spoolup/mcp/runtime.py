@@ -243,19 +243,25 @@ class Runtime:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise Intervention("busy")
-            # Burn the request before dispatch, including across process crashes.
-            path = self.root / digest("request:" + host + ":" + args["request_id"])
-            try:
-                with path.open("xb") as marker:
-                    os.fsync(marker.fileno())
-            except FileExistsError:
-                raise Intervention("duplicate_request")
-            fd = os.open(self.root, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            # Preparation reserves its ID before publishing the review, including
+            # when the maker defers this transfer until confirm_preparation.
+            if name != "prepare_print":
+                self.reserve_request(host, args["request_id"])
             yield
+
+    def reserve_request(self, host, request_id):
+        # Burn the request before dispatch, including across process crashes.
+        path = self.root / digest("request:" + host + ":" + request_id)
+        try:
+            with path.open("xb") as marker:
+                os.fsync(marker.fileno())
+        except FileExistsError:
+            raise Intervention("duplicate_request")
+        fd = os.open(self.root, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     @staticmethod
     def stage(snapshot):
@@ -358,6 +364,15 @@ class Runtime:
             if args.get("revision", display["revision"]) != display["revision"]:
                 return {**base, **failure("changed_file")}
             args = dict(args, revision=display["revision"])
+            # Reject duplicate deliveries before eviction or superseding any card.
+            try:
+                self.root.mkdir(mode=0o700, exist_ok=True)
+                access.check_owner(self.root, folder=True)
+                self.reserve_request(base["host"], args["request_id"])
+            except Intervention as exc:
+                return {**base, **failure(exc.args[0], True)}
+            except (ValueError, OSError):
+                return {**base, **failure("invalid_data")}
 
         live = name in setup.LIVE
         if live:

@@ -98,7 +98,7 @@ Use `tools/list` for JSON input and output schemas, effects and local interactio
 | `control_print`, `monitor_print` | Supply the observed `job_id`. Controls use explicit pause, resume or cancel and a request ID. Monitoring takes 1–60 samples, five seconds apart. |
 | `get_camera` | One timestamped JPEG from OctoPrint's configured snapshot provider. An optional camera name must match. An explicit chat request returns an MCP image to the client. Component refresh uses private result metadata. |
 
-Changes take a unique `request_id` of 8–96 letters, digits, underscores or hyphens. Generate a UUID for each distinct intended action. During long setup calls, follow progress notifications or use the background option and read `operation_status`. Keep the server running. A waiting action can require a person at the Mac. Only move the card after confirmed ejection. A cancelled call ends observation and can leave an operation in flight. Use live checks to reconcile. Never retry a write, connection or job command automatically.
+Changes take a unique `request_id` of 8–96 letters, digits, underscores or hyphens. Generate a UUID for each distinct intended action. Print preparation reserves the ID before displaying Preview, even when upload is deferred. Duplicate requests leave the original card intact. During long setup calls, follow progress notifications or use the background option and read `operation_status`. Keep the server running. A waiting action can require a person at the Mac. Only move the card after confirmed ejection. A cancelled call ends observation and can leave an operation in flight. Use live checks to reconcile. Never retry a write, connection or job command automatically.
 
 ### Two kinds of preview
 
@@ -157,6 +157,7 @@ The observed start opens a distinct Print card below Preview in the same app fra
 | `no_printable_paths` | No usable linear extrusion found. Check the file in the slicer and export compatible text G-code. |
 | Preview data unavailable | The card could not load the preview. Check the original operation receipt before taking further action. A missing card does not mean the upload failed. Never repeat an uncertain upload. |
 | `review_required`, `review_mismatch`, `profile_changed` | Inspect the current preview, session and profile. Never reuse an old Start. |
+| `profile_unavailable` | Upload and Start each require a matching active profile in OctoPrint. Check the selected profile and permission to read printer profiles before requesting a fresh review. |
 | `camera_unavailable`, `invalid_snapshot` | Check the configured OctoPrint snapshot provider. Other tools remain independent. |
 | Stale readings | Check the last successful observation, Pi clock and connectivity. Refresh a fresh view after bounded retries stop. |
 

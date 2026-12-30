@@ -18,7 +18,7 @@ try:
 
     from spoolup.mcp import events, files, runtime
     from spoolup.mcp.server import tool_result
-    from spoolup.transport import Intervention
+    from spoolup.transport import Intervention, ResponseError
 except ImportError:
     raise unittest.SkipTest("install .[mcp,test]")
 
@@ -35,6 +35,8 @@ class Synthetic:
         self.logins = 0
         self.lost = False
         self.fault = ""
+        self.profile_id = "primary"
+        self.deny_profiles = False
 
     def __enter__(self):
         self.logins += 1
@@ -76,8 +78,10 @@ class Synthetic:
                 raise OSError("private")
             return {}
         if url == "/api/connection":
-            return {"current": {"state": self.state, "profile": "primary"}}
+            return {"current": {"state": self.state, "profile": self.profile_id}}
         if url == "/api/printerprofiles":
+            if self.deny_profiles:
+                raise ResponseError(403)
             return {
                 "profiles": {
                     "primary": {
@@ -261,6 +265,43 @@ class Trophy(unittest.TestCase):
         self.r.logout("demo")
         self.assertEqual(self.call("start_print", **latest)["error"]["code"], "access_expired")
         self.assertFalse(self.api.file)
+
+    def test_unresolved_profile_blocks_transfer_and_start(self):
+        for denied in (True, False):
+            self.api.deny_profiles = denied
+            self.api.profile_id = "primary" if denied else "missing"
+            response = self.call("prepare_print", file=str(self.slice), request_id=runtime.token())
+            for _ in range(10):
+                row = self.call("operation_status", operation_id=response["operation_id"], wait_seconds=1)
+                if row["error"]:
+                    break
+            self.assertEqual(row["error"]["code"], "profile_unavailable")
+            self.assertFalse(self.api.storage)
+            self.api.deny_profiles = False
+            self.api.profile_id = "primary"
+            args = self.transfer()
+            self.api.deny_profiles = denied
+            self.api.profile_id = "primary" if denied else "missing"
+            before = list(self.api.posts)
+            self.assertEqual(self.call("start_print", **args)["error"]["code"], "profile_unavailable")
+            self.assertEqual(self.api.posts, before)
+            self.api.storage.clear()
+
+    def test_duplicate_preparation_preserves_verified_review(self):
+        args = dict(file=str(self.slice), request_id=runtime.token())
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.call("prepare_print", **args), range(2)))
+        original, = [r for r in results if not r["error"]]
+        self.assertEqual([r["error"]["code"] for r in results if r["error"]], ["duplicate_request"])
+        for _ in range(10):
+            row = self.call("operation_status", operation_id=original["operation_id"], wait_seconds=1)
+            if row.get("verified"):
+                break
+        self.assertTrue(row["verified"])
+        self.assertEqual(self.call("prepare_print", **args)["error"]["code"], "duplicate_request")
+        result = self.call("start_print", path=row["path"], revision=row["revision"],
+                           access_id=row["access_id"], request_id=original["_meta"]["start_request_id"])
+        self.assertTrue(result["observed"])
 
     def test_changed_profile_and_invalid_slice(self):
         args = self.transfer()
