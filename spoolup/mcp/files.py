@@ -176,7 +176,7 @@ def upload(api, args, update):
             record = listing(api, {"path": path})["files"][0]
             if record["revision"] != revision or record["size_bytes"] != size:
                 raise Intervention("changed_file")
-            data.update(verified=True, phase="verified", start_request_id=token())
+            data.update(verified=True, phase="verified")
         except Exception as exc:
             if isinstance(exc, Intervention) and exc.args[0] in ("file_conflict", "changed_file"):
                 raise

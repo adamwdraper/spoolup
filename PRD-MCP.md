@@ -18,7 +18,7 @@ Build one local Model Context Protocol (MCP) server with three deliverables, in 
 
 The first target is a Mac running a local MCP client and a managed Pi with OctoPrint 2.0.3. Start with Codex Desktop and test portability in Claude Desktop and a text-only client. Record actual client versions and supported features. Other printer profiles should work through discovery. Support for other backends and remote hosting can follow demonstrated demand.
 
-The maker and agent decide how much to delegate. A clear “print this one” can lead directly to a tool call. SpoolUp has no conversational approval script, mandatory review screen or extra Start click. Preserve host permissions, existing native setup approvals and printer interlocks. Provisioning and onboarding still end before printing. Only the new job tools initiate or change prints.
+The agent decides how to prepare the requested print. The maker inspects the verified slice and presses **Start print** in Preview for every new print. Require a current review in the same authorized session. Preserve host permissions, native approvals and printer interlocks. Setup ends before printing.
 
 The agent uses its current tools for model search, interpreting filament photos, slicing, comparing settings, diagnosing warnings and preparing corrections. OctoPrint owns files, jobs and machine state. SpoolUp provides access, execution, evidence and interactive views. Before adding a tool, identify what the agent cannot already accomplish reliably.
 
@@ -60,15 +60,18 @@ The developer-only reset procedure stays outside MCP. Preserve the independent C
 
 ## 2 · Printing and print management
 
-All job operations work from conversation without opening a component. Select the configured host explicitly when ambiguous. Report unsupported capabilities and missing permissions individually so a missing camera never disables printing.
+Keep reads, transfer status, monitoring and authorized controls available in text. Starting a new print requires an interactive host. Select the configured host explicitly when ambiguous. Report unsupported capabilities and missing permissions individually so a missing camera never disables printing.
 
 | Proposed tool | Inputs | Required result or effect |
 | --- | --- | --- |
 | `get_printer` | Host | Active profile, dimensions, tools, heaters, connection, current faults, available storage and camera capabilities. Distinguish current readings from historical errors. |
 | `get_job` | Host | Selected file, active job identity when known, state, percent, elapsed time, ETA and estimate source, actual and target temperatures, timestamp and freshness. Preserve zero and represent missing values as unknown. |
 | `list_files` | Host, optional folder | Bounded list of remote paths, sizes, modification times and available revision or analysis data. Disclose truncation. Keep duplicate basenames distinct. |
-| `upload_file` | Host, local sliced file, optional destination | Stream one file. Expose a transfer ID as soon as the upload begins. Allow read-only status checks by ID during transfer, server receipt and verification. Upload alone leaves selection and printing unchanged. |
-| `start_print` | Host, exact remote file and revision, request ID | Select and start the requested revision through OctoPrint. Return acceptance and observed job identity separately. An existing remote file can be used without upload. |
+| `preview_model` | Local STL, optional color | Show the design without slice details or transfer controls. |
+| `inspect_slice` | Local text G-code | Return estimates, path categories, layer count and sampling limits without a view or printer session. |
+| `prepare_print` | Host, local sliced file, optional STL, destination and `preview_only` | Show Print preview. With `preview_only`, defer transfer until the maker presses Prepare for printing in the same view. Otherwise stream one file. Expose a transfer ID as soon as the upload begins. Allow read-only status checks by ID during transfer, server receipt and verification. Upload alone leaves selection and printing unchanged. |
+| `start_print` | App-only review credential, host, access ID, exact remote file and revision | Consume the current review once. Verify the profile, idle state and revision, then report acceptance and observed job identity separately. |
+| `show_print` | Host and optional job ID | Present the live Print view on request. Routine job and monitoring reads return data quietly. |
 | `control_print` | Host, expected job, pause, resume or cancel, request ID | Apply the named action once to the matching job. Return the observed transition or an explicit pending, rejected or uncertain result. Never toggle blindly. |
 | `monitor_print` | Host, job reference, bounded wait or sample limit | Return job-specific updates, faults and terminal evidence. Allow the agent to resume observation from a fresh read. Ending observation leaves printing alone. |
 | `get_camera` | Host, configured camera if several exist | Return an authorized, timestamped snapshot or clear unavailability. Expose private live viewing only where supported. Never accept arbitrary camera URLs. |
@@ -83,15 +86,15 @@ All job operations work from conversation without opening a component. Select th
 
 ## 3 · Custom components
 
-Deliver three MCP Apps views. Use the same tools and target references as chat. Expose components as optional presentation resources. A client without interactive rendering receives equivalent facts and actions through text. Closing a view releases its resources without cancelling the underlying job.
+Deliver Setup, Preview and Print. Keep data tools separate from rendering. Closing a view leaves the underlying job alone. Preserve prior geometry in the host conversation where supported. Store no new project or print history.
 
 | View | Interaction | Acceptance condition |
 | --- | --- | --- |
-| Print preview | Rotate the model on the configured bed, inspect layers and compare supplied slice estimates. Highlight a move or warning identified by the slicer or agent. | Show the exact revision, distinguish model geometry from sliced motion and handle missing preview data. Reuse existing viewers or slicer output. No independent slicing or G-code analysis engine. |
-| Transfer and start | Show destination, revision, a live progress bar, bytes sent and total, transfer rate and estimated time left when measurable. Show receipt and verification separately. Offer Start for the chosen revision. | A user can see whether the upload arrived. A stale view refreshes when the file changes. Clicking Start and asking in chat cannot launch the same request twice. |
-| Live monitor | Update job state, progress, ETA, actual and target temperature traces, last update, faults, camera and available job controls as the print runs. | Mark stale data clearly. Recheck job identity before actions. Stop camera delivery on close. Show timestamped snapshots when live video is unavailable and keep all other controls usable without a camera. |
+| Setup | Follow installation, authentication and connection. | Keep quick status, profile and detection results in text. |
+| Preview | Inspect the model in Design or actual sliced placement in Print. Show marked moves, estimates, transfer progress and verification. | Only the maker can submit Start from the current verified review. Keep old previews inspectable and reject stale actions. |
+| Print | Update job state, progress, ETA, actual and target temperature traces, last update, faults, camera and available job controls as the print runs. | Mark stale data clearly. Recheck job identity before actions. Stop camera delivery on close. Show timestamped snapshots when live video is unavailable and keep all other controls usable without a camera. |
 
-Provide a preview tool that accepts a local model or slice reference and optional slicer metadata. Return a resource tied to that revision plus a text summary. Transfer and monitor views consume the existing file and job tool results. Treat remote names and labels as data. Keep local file access scoped to the requested artifacts.
+The two preview types are independent. A request to print can go straight to Print preview. Quiet inspection never supersedes a pending review. The agent supplies local artifacts and optional slicer metadata. Extract a bounded visualization from linear G-code, preserving layer numbers and disclosing sampling and incomplete data. The slicer remains responsible for validation. Once the matching start is observed, mount Print below Preview in the same host surface. A fresh Print card can be requested later.
 
 ### Live updates
 
@@ -113,7 +116,7 @@ Use a simulated clock, a slow transfer and changing printer and camera fixtures.
 
 Prototype local media delivery and component refresh during the foundation milestone. Test keyboard access, narrow layouts, loading, stale, error and disconnected states. Verify that neither credentials nor a public webcam endpoint are needed in the view. Record measured refresh intervals, video support and any host limitations in the client compatibility table.
 
-**Milestone exit** — Demonstrate all three views in a supported desktop host and complete the same job in a text-only client. Verify a component and a chat request share the same state and operation handling.
+**Milestone exit** — Verify the three views in a desktop host, reject unapproved starts in a text-only client and ensure the original preview remains interactive during monitoring.
 
 ## End-to-end acceptance test · World Cup trophy
 
@@ -127,7 +130,7 @@ Test the complete experience with an agent, its existing tools and SpoolUp. The 
 | The model fits but a priming move reaches Y = −3 mm. | The agent uses the profile limits, warning and existing inspection tools to identify the move before starting. It preserves the original, prepares and checks a corrected revision and leaves OctoPrint’s volume detection enabled. |
 | “Is the upload going?” | In the interactive client, watch the corrected file progress from transfer through verification without a follow-up prompt. In text, report measured progress or explain what is unknown. Identify and verify the corrected remote file without a Finder drag, manual dashboard login or duplicate upload. |
 | A cold garage, MINTEMP BED and local preheating | The agent distinguishes the earlier fault from current connection status and separate nozzle and bed readings. It explains gaps and refreshes after recovery without asking the maker to relay observable data. |
-| “Loaded and ready. You print it please.” | Start the corrected file once through MCP and confirm the matching active print from OctoPrint. No dashboard handoff or duplicate approval. |
+| “Loaded and ready. You print it please.” | Present Preview with the verified revision. Wait for the maker to press Start once. Show the matching observed job in Print. |
 | “How’s it going? Show me. Tell me when it’s done.” | Show progress, ETA, temperatures and the available camera view. In the interactive client, verify that the same view keeps updating while the maker chats about something else. In a host with delivery support, the maker receives one notification for the verified outcome of that job. Test unavailable delivery separately. |
 
 ### Definition of done

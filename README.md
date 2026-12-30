@@ -23,7 +23,7 @@ The agent installs the Python package and registers `spoolup-mcp` with your clie
 
 ## Print through conversation
 
-Try “Check the printer at octopi without making changes” or “Help me get my 3D printer online.” Your agent handles model search and slicing. In MCP Apps clients, a live setup card shows download and SD card progress, Mac approval prompts and the handoff to the Pi. SpoolUp also provides previews, verified transfers, job controls, temperature charts and private snapshots. Only request a print when the printer and slice are ready. Starting a job can heat and move the printer.
+Try “Check the printer at octopi without making changes” or “Help me get my 3D printer online.” Your agent handles model search and slicing. In MCP Apps clients, a live setup card shows download and SD card progress, Mac approval prompts and the handoff to the Pi. Model preview displays the STL. Print preview shows the sliced paths and settings. If you want to inspect the slice first, ask for a preview without uploading and choose **Prepare for printing** in that same card when ready. For a requested print, the agent prepares and uploads the slice. You press **Start print** in Preview. A separate Print card follows the observed job with controls, temperature charts and optional private snapshots. Only request a print when the printer and slice are ready. Starting a job can heat and move the printer.
 
 See the [MCP guide](docs/mcp.md) for examples, compatibility, limitations and removal. For standalone setup, use the [CLI](#install-the-standalone-cli) or [wizard](#run-the-wizard).
 

@@ -84,7 +84,13 @@ class Runtime:
         jobs.tools(self.add)
         from . import views
 
-        views.tools(self.add)
+        views.tools(self.add, self.tools["prepare_print"]["inputSchema"]["properties"])
+        for tool in ("start_print", "confirm_preparation"):
+            self.tools[tool]["_meta"] = {"ui": {"visibility": ["app"]}}
+        self.pending_uploads = {}
+        # Only the initiating view receives its random one-shot capability, in
+        # tool result metadata. Never include it in operation_status or chat text.
+        self.reviews = {}
         self.maintenance = threading.Thread(target=self.reap, daemon=True)
         self.maintenance.start()
 
@@ -223,7 +229,7 @@ class Runtime:
 
     @contextlib.contextmanager
     def guard(self, host, name, args):
-        if name not in setup.WRITES | {"upload_file", "start_print", "control_print"} or args.get(
+        if name not in setup.WRITES | {"prepare_print", "start_print", "control_print"} or args.get(
             "dry_run"
         ):
             yield
@@ -275,9 +281,38 @@ class Runtime:
                 remaining = deadline - time.monotonic()
                 if (remaining <= 0 or self.stage(current) != initial or self.stop.is_set()
                         or cancel.is_set() or current["phase"] in
-                        ("complete", "verified", "failed", "uncertain")):
+                        ("complete", "verified", "failed", "uncertain", "preview_only")):
+                    if current["phase"] == "preview_only":
+                        if self.reviews.get(current["host"], (None,))[0] != op:
+                            return dict(current, review_state="superseded")
+                    if current.get("verified") and "review_state" not in current:
+                        host = current["host"]
+                        active = self.reviews.get(host)
+                        if not active or active[0] != op:
+                            return dict(current, review_state="superseded")
+                        session = self.sessions.get(host)
+                        if (not session or session[1] <= time.monotonic()
+                                or session[3].access_id != current.get("access_id")):
+                            return dict(current, review_state="expired")
                     return current
                 self.changed.wait(min(remaining, 0.5))
+
+    def claim_review(self, args):
+        host = args["host"]
+        with self.changed:
+            candidate = self.reviews.get(host)
+            if not candidate or not secrets.compare_digest(candidate[1], digest(args["request_id"])):
+                raise Intervention("review_required")
+            op = candidate[0]
+            record = self.operations.get(op, {})
+            if not record.get("verified") or record.get("error") or any(
+                record.get(k) != args[k] for k in ("host", "path", "revision", "access_id")
+            ):
+                raise Intervention("review_mismatch")
+            if record.get("review_state"):
+                raise Intervention("duplicate_request")
+            self.operations[op] = dict(record, review_state="submitted")
+            return op, record["profile"]
 
     def call(self, name, args, notify=lambda data: None, cancel=None):
         cancel = cancel or threading.Event()
@@ -296,7 +331,7 @@ class Runtime:
             return {**base, **failure("invalid_arguments")}
         if name == "operation_status":
             return self.operation_status(args, base, cancel)
-        if "host" in args or name in ("get_status", "find_printer_host"):
+        if "host" in args or name in ("get_status", "find_printer_host", "preview_model"):
             base["host"] = args.get("host", "octopi")
         if "host" in base:
             try:
@@ -308,20 +343,64 @@ class Runtime:
                 base.pop("host")
                 return {**base, **failure("invalid_host")}
         op = token()
+        display = None
+        if name == "prepare_print":
+            from .views import inspect_slice
+
+            try:
+                display = inspect_slice(args, display=True)
+            except Intervention as exc:
+                return {**base, **failure(exc.args[0])}
+            except (OSError, ValueError, OverflowError):
+                return {**base, **failure("invalid_data")}
+            if not display["layer_count"]:
+                return {**base, **failure("no_printable_paths")}
+            if args.get("revision", display["revision"]) != display["revision"]:
+                return {**base, **failure("changed_file")}
+            args = dict(args, revision=display["revision"])
+
         live = name in setup.LIVE
         if live:
             base["setup_tool"] = name
-        bg = args.get("background", live) or name == "upload_file"
-        snapshot = dict(base, operation_id=op, outcome="partial", phase="queued")
-        if bg:
-            if len(self.operations) >= 256:
+        bg = args.get("background", live) or name in ("prepare_print", "confirm_preparation")
+        with self.changed:
+            if name == "confirm_preparation":
+                host = base["host"]
+                op = args["operation_id"]
+                pending = self.pending_uploads.get(host)
+                if (not pending or pending[0] != op or op not in self.operations
+                        or not secrets.compare_digest(pending[1], digest(args["ticket"]))):
+                    return {**base, **failure("review_required")}
+                # Only the original server-side file, host and digest may be transferred.
+                args = self.pending_uploads.pop(host)[2]
+                name = "prepare_print"
+            elif bg and len(self.operations) >= 256:
                 for key, old in list(self.operations.items()):
-                    if old["phase"] in ("complete", "failed", "verified", "uncertain"):
+                    if old["phase"] in ("complete", "failed", "verified", "uncertain", "preview_only"):
                         self.operations.pop(key, None)
+                        host = old.get("host")
+                        if self.reviews.get(host, (None,))[0] == key:
+                            self.reviews.pop(host)
+                            self.pending_uploads.pop(host, None)
                         break
                 else:
                     return {**base, **failure("busy")}
-            self.operations[op] = snapshot
+            snapshot = dict(base, operation_id=op, outcome="partial", phase="queued")
+            if display:
+                host = base["host"]
+                self.pending_uploads.pop(host, None)
+                review = token()
+                self.reviews[host] = (op, digest(review))
+                display["_meta"]["start_request_id"] = review
+                if args.get("preview_only"):
+                    ticket = token()
+                    self.pending_uploads[host] = (op, digest(ticket), args)
+                    display["_meta"]["prepare_ticket"] = ticket
+                    snapshot.update(phase="preview_only", outcome="completed", revision=args["revision"])
+                    self.operations[op] = snapshot
+                    return {**snapshot, **display}
+            if bg:
+                self.operations[op] = snapshot
 
         def update(data):
             nonlocal snapshot
@@ -334,9 +413,9 @@ class Runtime:
                     steps = snapshot.get("setup_steps", [])
                     if step and steps[-1:] != [step]:
                         data["setup_steps"] = [*steps, step][-48:]
-            elif name == "upload_file":
+            elif name == "prepare_print":
                 snapshot = {k: v for k, v in snapshot.items() if k != "event"}
-            if name == "upload_file" and data.get("phase") != snapshot.get("phase"):
+            if name == "prepare_print" and data.get("phase") != snapshot.get("phase"):
                 data = dict(
                     data,
                     phases=[*snapshot.get("phases", []), {"phase": data["phase"], "at": now()}],
@@ -350,20 +429,32 @@ class Runtime:
         def execute():
             nonlocal snapshot
             host = base.get("host", "")
+            claimed = None
             # Even protected reads can reach the CLI's native login prompt.
             sink = interface.SINK.set(lambda event: update({"event": event}))
             try:
                 if cancel.is_set() or self.stop.is_set():
                     raise Intervention("cancelled")
+                dispatch_args = args
+                if name == "start_print":
+                    claimed, profile = self.claim_review(args)
+                    dispatch_args = dict(args, _profile=profile)
                 with self.guard(host, name, args), interface.output(name, "mcp"):
                     from . import jobs
 
                     if name in jobs.TOOLS:
-                        result = jobs.run(self, name, args, update, cancel)
-                    elif name == "preview_print":
-                        from .views import preview
+                        result = jobs.run(self, name, dispatch_args, update, cancel)
+                    elif name == "preview_model":
+                        from .views import model_preview
 
-                        result = preview(self, args)
+                        result = model_preview(args)
+                        with self.changed:
+                            self.reviews.pop(host, None)
+                            self.pending_uploads.pop(host, None)
+                    elif name == "inspect_slice":
+                        from .views import inspect_slice
+
+                        result = inspect_slice(args)
                     else:
                         result = setup.run(self, name, args, update)
             except KeyboardInterrupt:
@@ -377,13 +468,21 @@ class Runtime:
                 )
             except ValueError:
                 result = failure(
-                    "invalid_data", name in ("start_print", "control_print", "upload_file")
+                    "invalid_data", name in ("start_print", "control_print", "prepare_print")
                 )
             except Exception:  # noqa: BLE001 - privacy boundary for native and hardware errors
                 result = failure("unknown_result", True)
             finally:
                 interface.SINK.reset(sink)
             final = {**base, **result, "observed_at": now()}
+            if claimed:
+                with self.changed:
+                    if claimed in self.operations:
+                        self.operations[claimed] = dict(
+                            self.operations[claimed],
+                            review_state="started" if result.get("observed") else "unconfirmed",
+                            started_at=final["observed_at"] if result.get("observed") else None,
+                        )
             if live:
                 final["setup_steps"] = snapshot.get("setup_steps", [])
             if bg:
@@ -391,7 +490,7 @@ class Runtime:
                     operation_id=op,
                     phase=result.get("phase", "failed" if final["error"] else "complete"),
                 )
-                if name == "upload_file":
+                if name == "prepare_print":
                     snapshot = {k: v for k, v in snapshot.items() if k != "event"}
                     if final["outcome"] == "uncertain":
                         final["phase"] = "uncertain"
@@ -407,7 +506,7 @@ class Runtime:
             return final
 
         if bg:
-            initial = snapshot
+            initial = {**snapshot, **display} if display else snapshot
             self.pool.submit(execute)
             return initial
         return execute()

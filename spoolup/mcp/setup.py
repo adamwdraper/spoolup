@@ -28,7 +28,7 @@ COMMANDS = {
     "show_credentials": "credentials",
 }
 WRITES = {"provision", "install_image", "onboard_octoprint", "configure_printer", "connect_printer"}
-LIVE = WRITES | {"verify_image", "detect_printers", "verify_printer"}
+LIVE = {"provision", "install_image", "verify_image", "connect_printer", "onboard_octoprint"}
 PROGRESS = {
     "setup_tool": {"enum": sorted(LIVE)},
     "setup_steps": {"type": "array", "items": {"type": "string"}},
@@ -154,7 +154,7 @@ def tools(add):
         add(name, description, obj({"host": HOST}, ["host"]), False, closed=BOOL)
     add(
         "operation_status",
-        "Read an operation without repeating it. Upload completion includes verified path, SHA-256 revision and start_request_id.",
+        "Read an operation without repeating it. Upload completion includes verified path, SHA-256 revision and review state.",
         obj({
             "operation_id": ID,
             "wait_seconds": {
@@ -169,7 +169,7 @@ def tools(add):
         total=NUMBER,
         received=BOOL,
         verified=BOOL,
-        start_request_id=ID,
+        review_state=TEXT,
         bytes_per_second={"type": ["number", "null"]},
         eta_seconds={"type": ["number", "null"]},
         event={"type": "object"},

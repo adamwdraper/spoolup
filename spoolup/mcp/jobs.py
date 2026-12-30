@@ -22,8 +22,14 @@ TOOLS = {
         [],
         {"profile": OBJ},
     ),
+    "show_print": (
+        "Open the interactive Print monitor with live temperatures and controls. Optional job_id pins a run.",
+        {"job_id": ID},
+        [],
+        {"job": OBJ},
+    ),
     "get_job": (
-        "Live job and temperature sample. Use job_id for control and tracking.",
+        "Quiet job and temperature sample. Use job_id for control and tracking.",
         {},
         [],
         {"job": OBJ, "temperatures_c": OBJ},
@@ -34,8 +40,8 @@ TOOLS = {
         [],
         {"files": ARRAY, "truncated": BOOL},
     ),
-    "upload_file": (
-        "Stream one local text slice into a unique revision without selecting. Optional destination basename. Poll operation_status with operation_id until verified. Reuse start_request_id for Start.",
+    "prepare_print": (
+        "Show one print preview with settings, verified upload and maker Start. Pass text G-code and optional companion STL model. No prior preview required. Set preview_only=true to review before uploading.",
         {
             "file": TEXT,
             "destination": dict(TEXT, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}(?:[.]gcode)?$"),
@@ -46,9 +52,9 @@ TOOLS = {
         {"verified": BOOL, "received": BOOL, "revision": REV},
     ),
     "start_print": (
-        "Select and print one exact local storage revision once. Can heat and move axes. Pass start_request_id as request_id for an upload.",
+        "Preview button only. Start a verified upload once. Can heat and move axes.",
         {"path": TEXT, "revision": REV, "request_id": ID},
-        ["path", "revision", "request_id"],
+        ["path", "revision", "request_id", "access_id"],
         {"accepted": {"type": ["boolean", "null"]}, "observed": BOOL},
     ),
     "control_print": (
@@ -74,7 +80,7 @@ TOOLS = {
 
 def tools(add):
     for name, (desc, fields, required, out) in TOOLS.items():
-        if name in ("get_job", "monitor_print", "control_print", "start_print"):
+        if name in ("show_print", "get_job", "monitor_print", "control_print", "start_print"):
             nullable = {"type": ["number", "null"]}
             job_fields = {
                 "state": TEXT,
@@ -125,12 +131,10 @@ def tools(add):
             name,
             desc + " Managed Pi, local Mac login on first use.",
             obj(dict(host=HOST, access_id=ID, **fields), ["host", *required]),
-            name not in ("upload_file", "start_print", "control_print"),
+            name not in ("prepare_print", "start_print", "control_print"),
             {
-                "upload_file": "transfer",
-                "get_job": "monitor",
-                "monitor_print": "monitor",
-                "start_print": "monitor",
+                "prepare_print": "preview",
+                "show_print": "monitor",
             }.get(name),
             **out,
         )
@@ -379,11 +383,17 @@ def run(runtime, name, args, update, cancel):
                 result = printer_info(api)
             elif name == "list_files":
                 result = files.listing(api, args)
-            elif name == "upload_file":
+            elif name == "prepare_print":
+                details = profile(api)
+                update(dict(details, phase="preparing"))
                 result = files.upload(api, args, update)
+                result.update(details)
             elif name == "get_camera":
                 result = camera(api, args)
             elif name in ("start_print", "control_print"):
+                if name == "start_print":
+                    if profile(api)["profile"] != args["_profile"]:
+                        raise Intervention("profile_changed")
                 result = action(api, args, cancel)
             else:
                 result = sample(api, args.get("job_id"))
