@@ -99,7 +99,8 @@ if __name__ == "__main__":
         with subprocess.Popen(
             ["codex", "app-server"],
             cwd=tmp,
-            env=dict(os.environ, CODEX_HOME=tmp),
+            # Keep SpoolUp's durable request IDs out of the user's home too.
+            env=dict(os.environ, CODEX_HOME=tmp, HOME=tmp),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
