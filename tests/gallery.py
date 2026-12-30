@@ -1,4 +1,4 @@
-"""Render the four shipped resources into a standalone, offline review page."""
+"""Render the three shipped resources into a standalone, offline review page."""
 import json
 import sys
 from pathlib import Path

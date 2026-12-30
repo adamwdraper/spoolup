@@ -1,5 +1,8 @@
 const el = (id) => document.getElementById(id);
-const color = (key) => getComputedStyle(document.documentElement).getPropertyValue("--" + key).trim();
+const color = (key) =>
+  getComputedStyle(document.documentElement)
+    .getPropertyValue("--" + key)
+    .trim();
 const text = (id, value) => (el(id).textContent = value ?? "—");
 const statusMessage = (value) => text("status", value);
 const time = (t) => (t ? new Date(t).toLocaleTimeString() : "No update yet");
@@ -81,6 +84,7 @@ document.addEventListener("visibilitychange", () => {
 });
 function render(data) {
   stop();
+  el("live")?.remove();
   repaint = () => {};
   const host = data.host || (view === "setup" ? "Local Mac" : "");
   text("host", host ? "SpoolUp · " + host : "SpoolUp");
@@ -97,125 +101,20 @@ function render(data) {
   }
   statusMessage("");
   if (view === "preview") preview(data);
-  if (view === "transfer") transfer(data);
+
   if (view === "monitor") monitor(data);
-}
-function transfer(d) {
-  el("content").innerHTML = `
-    <div class="row"><h1 id="phase"></h1><span id="amount" class="metric"></span></div>
-    <progress id="bar" aria-label="Sent"></progress>
-    <small id="rate"></small>
-    <p id="path"></p>
-    <div class="row"><span id="facts"></span><button class="primary" id="start" disabled>Start print</button></div>
-    <p id="action" role="status"></p>`;
-  let selected,
-    submitted = false;
-  function draw(x) {
-    text(
-      "phase",
-      {
-        sending: "Sending slice",
-        queued: "Preparing transfer",
-        authorizing: "Waiting for Mac login",
-        awaiting_receipt: "Awaiting receipt",
-        verifying: "Verifying bytes",
-        verified: "Ready to print",
-      }[x.phase] || x.phase,
-    );
-    text("path", x.path || "");
-    text("amount", bytes(x.sent) + " / " + bytes(x.total));
-    if (x.total) el("bar").value = x.sent / x.total;
-    el("start").hidden = !x.verified || !!x.error;
-    text(
-      "rate",
-      x.phase === "sending" && x.bytes_per_second
-        ? bytes(x.bytes_per_second) + "/s · " + duration(x.eta_seconds) + " left"
-        : "",
-    );
-    text(
-      "facts",
-      x.verified ? "Received and verified" :
-        x.received ? "Received · Verification pending" :
-        x.error ? "Receipt unconfirmed" : "",
-    );
-    if (x.error) {
-      statusMessage(x.error.code);
-      return true;
-    }
-    if (x.phase === "sending" && Date.now() - Date.parse(x.observed_at) > 1600)
-      stale("Stale · waiting for bytes");
-    if (x.verified) {
-      selected = x;
-      el("start").disabled = submitted;
-      return true;
-    }
-  }
-  function stale(msg) {
-    statusMessage(msg);
-    text("rate", "");
-    el("start").disabled = true;
-  }
-  el("start").onclick = async () => {
-    if (submitted || !selected) return;
-    submitted = true;
-    el("start").disabled = true;
-    text("action", "Checking revision…");
-    const { host, path, revision, start_request_id, access_id } = selected;
-    try {
-      const x = await call("start_print", {
-        host,
-        path,
-        revision,
-        request_id: start_request_id,
-        access_id,
-      });
-      if (x.observed) {
-        text("phase", "Printing");
-        el("start").hidden = true;
-      }
-      text("action", x.observed ? "Printing · " + x.job.job_id : "Start unconfirmed · check job");
-    } catch (e) {
-      if (e.message === "changed_file") {
-        text("phase", "Revision changed");
-        resume();
-      }
-      text("action", e.message + " · check the file and job in chat");
-    }
-  };
-  draw(d);
-  resume = () => {
-    if (selected) {
-      el("start").disabled = true;
-      const { host, path, access_id } = selected;
-      poll(
-        1000,
-        () => call("list_files", { host, path, access_id }),
-        (r) => {
-          if (r.files[0]?.revision !== selected.revision) {
-            text("phase", "Revision changed");
-            stale("Choose a fresh revision");
-          } else el("start").disabled = submitted;
-          return true;
-        },
-        stale,
-      );
-    } else
-      poll(
-        800,
-        () => call("operation_status", { operation_id: d.operation_id }),
-        (x) => {
-          statusMessage("");
-          return draw(x);
-        },
-        stale,
-      );
-  };
-  if (!document.hidden) resume();
 }
 function heaterName(key) {
   if (key === "bed") return "Bed";
   if (key === "chamber") return "Chamber";
   return key.replace(/^tool(\d+)$/, "Nozzle $1");
+}
+
+function heaterColor(key) {
+  if (key === "bed") return color("chart-2");
+  if (key === "chamber") return color("chart-3");
+  const tool = Number(/^tool(\d+)$/.exec(key)?.[1] ?? 0);
+  return color(["chart-1", "chart-4", "chart-5"][tool % 3]);
 }
 
 function monitorTitle(x) {
@@ -247,24 +146,35 @@ function faultDetail(code) {
 }
 
 function monitor(d) {
-  el("content").innerHTML = `
+  const panel = el("live") || el("content");
+  panel.innerHTML = `
     <section>
       <div class="row"><h1 id="state"></h1><span class="metric" id="pct"></span></div>
       <progress id="bar" aria-label="Print completion"></progress>
       <div class="row"><p id="file"></p><small id="eta"></small></div>
+      <p id="timing"></p>
       <p class="warn" id="fault" role="status"></p>
       <nav id="controls"><button class="primary" id="pause" disabled>Pause</button><button id="cancel" disabled class="danger">Cancel print</button></nav>
       <p id="action" role="status"></p>
     </section>
     <section>
-      <div class="row"><b>Temperature</b><small id="tempdate"></small></div>
+      <div class="row"><b>Temperature</b><small id="tempdate"></small><button id="zoomPlot" aria-pressed="false">Expand</button></div>
       <div id="temps"></div>
-      <canvas id="plot" width="700" height="160" aria-label="Actual and dashed target temperatures in Celsius"></canvas>
+      <canvas id="plot" tabindex="0" aria-label="Temperature history in Celsius. Dashed targets. Use left and right arrows to inspect readings."></canvas>
+      <p id="reading"></p>
     </section>
     <section id="cameraRow">
       <div class="row"><button id="camera">Show snapshots</button><span id="camstatus"></span></div>
       <img id="photo" hidden alt="Printer snapshot"><small id="camdate"></small>
     </section>`;
+  if (panel.id === "live") {
+    panel.insertAdjacentHTML(
+      "afterbegin",
+      '<header><span>SpoolUp · Print</span><small id="liveStamp"></small></header><p id="liveStatus" role="status"></p>',
+    );
+  }
+  const stamp = panel.id === "live" ? "liveStamp" : "stamp";
+  const statusMessage = (value) => text(panel.id === "live" ? "liveStatus" : "status", value);
   const { host, access_id } = d,
     opts = { host, access_id };
   if (!access_id) {
@@ -288,68 +198,179 @@ function monitor(d) {
   const disable = () => {
     el("pause").disabled = el("cancel").disabled = true;
   };
+  const plot = el("plot");
+  let cursor = null,
+    faultAt,
+    lastSample,
+    lastElapsed;
+  const redrawPreview = repaint;
+  repaint = () => {
+    redrawPreview();
+    paintChart();
+  };
+  const observer = new ResizeObserver(paintChart);
+  observer.observe(plot);
+  const unmount = dispose;
+  dispose = () => {
+    observer.disconnect();
+    unmount();
+  };
+  el("photo").onclick = () => el("photo").classList.toggle("expanded");
+  el("zoomPlot").onclick = () => {
+    const expanded = plot.classList.toggle("expanded");
+    el("zoomPlot").setAttribute("aria-pressed", expanded);
+    text("zoomPlot", expanded ? "Collapse" : "Expand");
+    paintChart();
+  };
   function chart(x) {
     const values = x.temperatures_c || {};
-    if (x.temperature_status !== "observed" && x.temperature_status !== "age_unknown") {
-      text("tempdate", lastGood ? "Last reading " + time(lastGood) : "Unavailable");
-      el("plot").hidden = !lastGood;
-      return;
-    }
-    if (lastGood !== x.sample_time || !history.length) history.push(values);
-    lastGood = x.sample_time;
-    if (history.length > 90) history.shift();
-    el("plot").hidden = false;
-    repaint = () => paintChart(values);
-    repaint();
-    text("tempdate", (x.temperature_status === "age_unknown" ? "Age unknown · " : "") + "Dashed targets");
-  }
-  function paintChart(values) {
-    const c = el("plot").getContext("2d");
-    c.clearRect(0, 0, 700, 160);
-    el("temps").replaceChildren();
-    const max = Math.max(
-      100,
-      ...history.flatMap((row) => Object.values(row).flatMap((v) => [v.actual, v.target])),
-    );
-    for (const [i, key] of Object.keys(values).entries()) {
-      const line = document.createElement("p"),
-        v = values[key];
-      line.textContent =
-        heaterName(key) + " " + (v.actual ?? "—") + " / " + (v.target ?? "—") + " °C";
-      c.strokeStyle = color(["foreground", "muted-foreground", "ring", "chart-3"][i % 4]);
-      line.style.setProperty("--series", c.strokeStyle);
-      el("temps").append(line);
-      for (const kind of ["actual", "target"]) {
-        c.beginPath();
-        c.setLineDash(kind === "target" ? [7, 5] : []);
-        c.lineWidth = 3;
-        let move = true;
-        history.forEach((row, j) => {
-          const v = row[key]?.[kind];
-          if (v == null) {
-            move = true;
-            return;
-          }
-          c[move ? "moveTo" : "lineTo"](
-            6 + (j * 685) / Math.max(1, history.length - 1),
-            151 - (v / max) * 142,
-          );
-          move = false;
-        });
-        c.stroke();
-        if (history.length === 1 && v[kind] != null) {
-          c.fillStyle = c.strokeStyle;
-          c.beginPath();
-          c.arc(6, 151 - (v[kind] / max) * 142, 4, 0, Math.PI * 2);
-          c.fill();
-        }
+    const good =
+      ["observed", "age_unknown"].includes(x.temperature_status) && Object.keys(values).length;
+    const at = Date.parse(x.sample_time);
+    if (x.current_fault && !faultAt) faultAt = at;
+    if (good && Number.isFinite(at)) {
+      if (at !== lastSample) history.push({ at, values });
+      else history[history.length - 1].values = values;
+      lastSample = at;
+      lastGood = x.sample_time;
+      if (history.length > 90) {
+        history.shift();
+        if (cursor != null) cursor = Math.max(0, cursor - 1);
       }
     }
+    plot.hidden = el("zoomPlot").hidden = !history.length;
+    text(
+      "tempdate",
+      good
+        ? (x.temperature_status === "age_unknown" ? "Age unknown · " : "") + "Dashed targets"
+        : lastGood
+          ? "Last reading " + time(lastGood)
+          : "Unavailable",
+    );
+    if (history.length) paintChart();
   }
+  function paintChart() {
+    if (!history.length || !plot.isConnected || !plot.clientWidth) return;
+    const values = history.at(-1).values;
+    el("temps").replaceChildren();
+    for (const [key, v] of Object.entries(values)) {
+      const line = document.createElement("p");
+      line.style.setProperty("--series", heaterColor(key));
+      line.textContent = heaterName(key) + " " + (v.actual ?? "—") + " / " + (v.target ?? "—") + " °C";
+      el("temps").append(line);
+    }
+    const w = plot.clientWidth,
+      h = plot.clientHeight,
+      dpi = Math.min(devicePixelRatio || 1, 3);
+    plot.width = w * dpi;
+    plot.height = h * dpi;
+    const c = plot.getContext("2d");
+    c.scale(dpi, dpi);
+    const readings = history
+      .flatMap((row) => Object.values(row.values).flatMap((v) => [v.actual, v.target]))
+      .filter(Number.isFinite);
+    const max = Math.ceil(Math.max(100, ...readings) / 20) * 20;
+    const min = Math.floor(Math.min(0, ...readings) / 20) * 20;
+    const first = history[0].at,
+      end = Math.max(lastSample, faultAt || 0);
+    const x = (at) => 42 + ((at - first) * (w - 54)) / Math.max(1, end - first);
+    const y = (temp) => 16 + ((max - temp) * (h - 44)) / (max - min);
+    c.font = "11px system-ui";
+    c.fillStyle = color("muted-foreground");
+    for (let i = 0; i <= 4; i++) {
+      const temp = min + (i * (max - min)) / 4;
+      c.fillText(temp + "°", 6, y(temp) + 4);
+      c.strokeStyle = color("border");
+      c.beginPath();
+      c.moveTo(42, y(temp));
+      c.lineTo(w - 12, y(temp));
+      c.stroke();
+    }
+    c.fillText(new Date(first).toLocaleTimeString(), 42, h - 8);
+    c.textAlign = "right";
+    if (first !== end) c.fillText(new Date(end).toLocaleTimeString(), w - 12, h - 8);
+    for (const key of Object.keys(values)) {
+      c.strokeStyle = c.fillStyle = heaterColor(key);
+      for (const kind of ["target", "actual"]) {
+        c.beginPath();
+        c.setLineDash(kind === "target" ? [5, 4] : []);
+        c.lineWidth = kind === "target" ? 1.5 : 2.3;
+        let previous;
+        for (const row of history) {
+          const t = row.values[key]?.[kind];
+          if (!Number.isFinite(t)) {
+            previous = null;
+            continue;
+          }
+          const px = x(row.at),
+            py = y(t);
+          if (previous == null || row.at - previous > 12000) {
+            c.moveTo(px, py);
+            c.fillRect(px - 1.5, py - 1.5, 3, 3);
+          } else c.lineTo(px, py);
+          previous = row.at;
+        }
+        c.stroke();
+      }
+    }
+    c.setLineDash([]);
+    function marker(at, ink) {
+      c.strokeStyle = c.fillStyle = ink;
+      c.lineWidth = 1;
+      c.beginPath();
+      c.moveTo(x(at), 8);
+      c.lineTo(x(at), h - 25);
+      c.stroke();
+    }
+    if (faultAt >= first) {
+      marker(faultAt, color("destructive"));
+      c.textAlign = x(faultAt) > w / 2 ? "right" : "left";
+      c.fillText("Fault", x(faultAt), 12);
+    }
+    const row = history[cursor];
+    if (row) marker(row.at, color("foreground"));
+    text(
+      "reading",
+      row
+        ? [
+            new Date(row.at).toLocaleTimeString(),
+            ...Object.entries(row.values).map(
+              ([k, v]) => heaterName(k) + " " + (v.actual ?? "—") + " °C",
+            ),
+          ].join(" · ")
+        : "",
+    );
+  }
+  plot.onpointermove = plot.onpointerdown = (e) => {
+    if (!history.length) return;
+    const at =
+      history[0].at +
+      ((Math.max(lastSample, faultAt || 0) - history[0].at) * (e.offsetX - 42)) /
+        (plot.clientWidth - 54);
+    cursor = history.reduce(
+      (best, row, i) => (Math.abs(at - row.at) < Math.abs(at - history[best].at) ? i : best),
+      0,
+    );
+    paintChart();
+  };
+  plot.onpointerleave = plot.onblur = () => {
+    cursor = null;
+    paintChart();
+  };
+  plot.onkeydown = (e) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    cursor = Math.max(
+      0,
+      Math.min(history.length - 1, (cursor ?? history.length - 1) + (e.key === "ArrowLeft" ? -1 : 1)),
+    );
+    paintChart();
+  };
   function stale(msg) {
     statusMessage(msg);
     disable();
     text("eta", "ETA —");
+    text("timing", "");
   }
   function draw(x) {
     if (Date.parse(x.sample_time) < latest) return;
@@ -376,9 +397,10 @@ function monitor(d) {
     );
     text("state", monitorTitle(x));
     text("file", x.terminal?.path || j.selected_file || "No file selected");
-    text("stamp", x.sample_time ? "Updated " + time(x.sample_time) : "");
-    el("stamp").title = ref ? "Run " + ref : "Run identity unknown";
-    el("controls").hidden = !!x.terminal || !["printing", "paused", "pausing", "resuming"].includes(j.state);
+    text(stamp, x.sample_time ? "Updated " + time(x.sample_time) : "");
+    el(stamp).title = ref ? "Run " + ref : "Run identity unknown";
+    el("controls").hidden =
+      !!x.terminal || !["printing", "paused", "pausing", "resuming"].includes(j.state);
     el("bar").hidden = !!x.terminal || j.completion_percent == null;
     text(
       "pct",
@@ -386,7 +408,42 @@ function monitor(d) {
     );
     if (x.terminal || j.completion_percent == null) el("bar").removeAttribute("value");
     else el("bar").value = j.completion_percent / 100;
-    text("eta", x.terminal || j.remaining_seconds == null ? "" : duration(j.remaining_seconds) + " left");
+    text(
+      "eta",
+      x.terminal || j.remaining_seconds == null ? "" : duration(j.remaining_seconds) + " left",
+    );
+    const timing = [];
+    if (same && j.elapsed_seconds != null && !x.terminal) lastElapsed = j.elapsed_seconds;
+    if (x.terminal && lastElapsed != null) timing.push(duration(lastElapsed) + " at last reading");
+    else if (!x.terminal && j.elapsed_seconds != null)
+      timing.push(duration(j.elapsed_seconds) + " elapsed");
+    if (!x.terminal && j.state === "printing" && j.remaining_seconds > 0 && x.sample_time)
+      timing.push(
+        "Estimated finish " +
+          new Date(Date.parse(x.sample_time) + j.remaining_seconds * 1000).toLocaleTimeString([], {
+            hour: "numeric",
+            minute: "2-digit",
+          }),
+      );
+    if (
+      j.completion_percent === 0 &&
+      j.state === "printing" &&
+      !x.terminal &&
+      x.temperature_status === "observed" &&
+      history.length
+    ) {
+      const earlier = history.at(-1);
+      const bed = x.temperatures_c?.bed;
+      if (
+        bed?.actual != null &&
+        earlier.values.bed?.actual != null &&
+        bed.target > bed.actual &&
+        Date.parse(x.sample_time) - earlier.at <= 12000 &&
+        bed.actual - earlier.values.bed.actual > 0.2
+      )
+        timing.push("Bed temperature rising");
+    }
+    text("timing", timing.join(" · "));
     text("fault", faultDetail(x.current_fault));
     chart(x);
     disable();
@@ -394,16 +451,11 @@ function monitor(d) {
       ended = true;
       stop();
       el("camera").disabled = true;
+      el("zoomPlot").closest("section").hidden = x.terminal.terminal === "completed";
       el("cameraRow").hidden = !camera;
       return true;
     }
-    if (
-      !busy &&
-      !uncertain &&
-      same &&
-      x.events_connected &&
-      ["paused", "printing"].includes(j.state)
-    ) {
+    if (!busy && !uncertain && same && x.events_connected && ["paused", "printing"].includes(j.state)) {
       el("pause").disabled = el("cancel").disabled = false;
       text("pause", j.state === "paused" ? "Resume" : "Pause");
     }
@@ -478,201 +530,4 @@ function monitor(d) {
     );
   };
   if (!document.hidden) resume();
-}
-function preview(d) {
-  el("content").innerHTML = `
-    <div><h1 id="title"></h1><p id="bed"></p></div>
-    <p class="warn" id="warning"></p>
-    <canvas id="scene" width="900" height="540" tabindex="0"
-      title="Drag to rotate · Scroll to zoom · Double-click to reset"
-      aria-label="Print preview. Arrow keys rotate, plus and minus zoom, Home resets the view."></canvas>
-    <p id="legend"></p>
-    <label id="layerRow">Layer <input id="layer" type="range" min="0" value="0"><output id="index"></output></label>
-    <div id="compare"></div>`;
-  const v = d.profile?.volume || {},
-    w = Number(v.width) || 0,
-    h = Number(v.depth) || 0;
-  text("title", d.kind === "slice" ? "Slice preview" : "Model preview");
-  text("warning", d.warning || "");
-  text(
-    "bed",
-    w && h
-      ? [d.profile.model, w + " × " + h + " × " + v.height + " mm", v.origin === "lowerleft" ? "Lower-left origin" : "Center origin"].join(" · ")
-      : "Configured bed unavailable",
-  );
-  const layers = d.layers || [];
-  el("layerRow").hidden = !layers.length;
-  el("layer").max = layers.length - 1;
-  const facets = [];
-  let center = [0, 0, 0], pivot = 0;
-  if (d.mesh) {
-    const f = new Float32Array(Uint8Array.from(atob(d.mesh), (x) => x.charCodeAt(0)).buffer);
-    const lo = [Infinity, Infinity, Infinity],
-      hi = lo.map((x) => -x);
-    for (let i = 0; i < f.length; i++) {
-      const j = i % 3;
-      lo[j] = Math.min(lo[j], f[i]);
-      hi[j] = Math.max(hi[j], f[i]);
-    }
-    pivot = (hi[2] - lo[2]) / 2;
-    center = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]];
-    for (let i = 0; i < f.length; i += 9)
-      facets.push([0, 3, 6].map((n) => center.map((m, j) => f[i + n + j] - m)));
-  }
-  text(
-    "legend",
-    [
-      facets.length ? "Centered model" : "No model geometry",
-      facets.length && !layers.length ? "Drag to rotate · Scroll to zoom" : "",
-      layers.length ? "Layer paths" : d.kind === "slice" ? "No layer paths supplied" : "",
-      d.highlight ? "Highlighted move" : "",
-    ]
-      .filter(Boolean)
-      .join("   /   "),
-  );
-  for (const item of d.estimates || []) {
-    const node = document.createElement("section");
-    node.textContent = [
-      item.label,
-      item.material,
-      item.seconds != null ? duration(item.seconds) : null,
-      ...[
-        ["grams", " g"],
-        ["layer_mm", " mm layers"],
-        ["infill_percent", "% infill"],
-      ].map(([k, u]) => (item[k] != null ? item[k] + u : null)),
-      item.supports == null ? null : item.supports ? "Supports" : "No supports",
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    el("compare").append(node);
-  }
-  const scene = el("scene");
-  const baseScale = 540 / Math.max(w || 200, h || 200, v.height || 0);
-  const initial = { yaw: 24 * Math.PI / 180, pitch: Math.asin(0.45), zoom: 1 };
-  let camera = { ...initial }, drag, frame;
-  function move(dx, dy, factor = 1) {
-    camera.yaw += dx;
-    camera.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, camera.pitch + dy));
-    camera.zoom = Math.max(0.25, Math.min(12, camera.zoom * factor));
-    if (!frame) frame = requestAnimationFrame(draw);
-  }
-  function reset() {
-    camera = { ...initial };
-    move(0, 0);
-  }
-  scene.onpointerdown = (e) => {
-    if (!e.isPrimary || e.button !== 0) return;
-    scene.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
-  };
-  scene.onpointermove = (e) => {
-    if (drag?.id !== e.pointerId) return;
-    move((e.clientX - drag.x) * 0.01, (e.clientY - drag.y) * 0.01);
-    drag.x = e.clientX;
-    drag.y = e.clientY;
-  };
-  scene.onlostpointercapture = () => { drag = null; };
-  scene.ondblclick = reset;
-  scene.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scene.clientHeight : 1;
-    move(0, 0, Math.exp(-e.deltaY * unit * 0.002));
-  }, { passive: false });
-  scene.onkeydown = (e) => {
-    switch (e.key) {
-      case "ArrowLeft": move(-0.1, 0); break;
-      case "ArrowRight": move(0.1, 0); break;
-      case "ArrowUp": move(0, 0.1); break;
-      case "ArrowDown": move(0, -0.1); break;
-      case "+": case "=": move(0, 0, 1.15); break;
-      case "-": move(0, 0, 1 / 1.15); break;
-      case "Home": reset(); break;
-      default: return;
-    }
-    e.preventDefault();
-  };
-  function draw() {
-    frame = null;
-    const c = scene.getContext("2d");
-    c.clearRect(0, 0, 900, 540);
-    const a = Math.cos(camera.yaw), b = Math.sin(camera.yaw),
-      sin = Math.sin(camera.pitch), cos = Math.cos(camera.pitch),
-      scale = camera.zoom * baseScale;
-    // Orbit around the model midpoint, keeping the bed and toolpaths registered.
-    const project = ([x, y, z]) => [
-      450 + scale * (a * x - b * y),
-      270 - scale * (sin * (b * x + a * y) + cos * (z - pivot)),
-      cos * (b * x + a * y) - sin * (z - pivot),
-    ];
-    const offset = ([x, y, z]) =>
-      v.origin === "lowerleft" ? [x - w / 2, y - h / 2, z] : [x, y, z];
-    function line(points, color, width = 1) {
-      c.strokeStyle = color;
-      c.lineWidth = width;
-      c.beginPath();
-      points.forEach((p, i) => {
-        const [x, y] = project(p);
-        c[i ? "lineTo" : "moveTo"](x, y);
-      });
-      c.stroke();
-    }
-    if (w && h) {
-      if (v.formFactor === "circular") {
-        line(
-          Array.from({ length: 101 }, (_, i) => [
-            (w / 2) * Math.cos((i * Math.PI) / 50),
-            (h / 2) * Math.sin((i * Math.PI) / 50),
-            0,
-          ]),
-          color("ring"),
-          2,
-        );
-      } else
-        for (let i = 0; i <= 10; i++) {
-          const x = w * (i / 10 - 0.5),
-            y = h * (i / 10 - 0.5);
-          line(
-            [
-              [x, -h / 2, 0],
-              [x, h / 2, 0],
-            ],
-            color("ring"),
-          );
-          line(
-            [
-              [-w / 2, y, 0],
-              [w / 2, y, 0],
-            ],
-            color("ring"),
-          );
-        }
-    }
-    const faces = facets.map((face) => face.map(project));
-    const depth = (t) => t[0][2] + t[1][2] + t[2][2];
-    faces.sort((x, y) => depth(y) - depth(x));
-    for (const [p, q, r] of faces) {
-      const [x, y, z] = q.map((n, i) => n - p[i]),
-        [u, t, s] = r.map((n, i) => n - p[i]);
-      const nx = y * s - z * t,
-        ny = z * u - x * s,
-        nz = x * t - y * u;
-      const light = Math.abs(0.4 * nx + 0.6 * ny + 0.65 * nz) / (Math.hypot(nx, ny, nz) || 1);
-      c.fillStyle = "oklch(" + (0.44 + light * 0.38) + " 0.014 286)";
-      c.beginPath();
-      c.moveTo(...p);
-      c.lineTo(...q);
-      c.lineTo(...r);
-      c.fill();
-    }
-    const layer = layers[el("layer").value];
-    if (layer) {
-      text("index", layer.number);
-      for (const path of layer.paths) line(path.map(offset), color("foreground"), 3);
-    }
-    if (d.highlight) line(d.highlight.map(offset), color("destructive"), 6);
-  }
-  repaint = draw;
-  el("layer").oninput = draw;
-  draw();
 }

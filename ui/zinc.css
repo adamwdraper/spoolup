@@ -48,11 +48,11 @@
   --border: oklch(0.92 0.004 286.32);
   --input: oklch(0.92 0.004 286.32);
   --ring: oklch(0.705 0.015 286.067);
-  --chart-1: oklch(0.871 0.006 286.286);
-  --chart-2: oklch(0.552 0.016 285.938);
-  --chart-3: oklch(0.442 0.017 285.786);
-  --chart-4: oklch(0.37 0.013 285.805);
-  --chart-5: oklch(0.274 0.006 286.033);
+  --chart-1: #c2410c;
+  --chart-2: #0369a1;
+  --chart-3: #06402f;
+  --chart-4: #047857;
+  --chart-5: #be185d;
   --radius: 0.625rem;
 }
 
@@ -74,11 +74,11 @@
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.552 0.016 285.938);
-  --chart-1: oklch(0.871 0.006 286.286);
-  --chart-2: oklch(0.552 0.016 285.938);
-  --chart-3: oklch(0.442 0.017 285.786);
-  --chart-4: oklch(0.37 0.013 285.805);
-  --chart-5: oklch(0.274 0.006 286.033);
+  --chart-1: #fb923c;
+  --chart-2: #38bdf8;
+  --chart-3: #b4ffbd;
+  --chart-4: #34d399;
+  --chart-5: #f472b6;
   --radius: 0.625rem;
 }
 
@@ -133,3 +133,39 @@ progress:indeterminate::-webkit-progress-bar { background:transparent; }
 }
 @keyframes loading { to { background-position: -170% 0; } }
 @media (max-width:380px) { .card { @apply p-3; } }
+
+/* Inspection controls and the separately mounted live print card. */
+#live { margin-top:12px; }
+#live,#live section { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+#live header { margin:0; }
+#live section+section { border-top:1px solid var(--border); padding-top:12px; }
+#liveStatus:empty,#live :is(p,span,nav,div,small):empty { display:none; }
+#liveStatus:not(:empty) { border-inline-start:2px solid var(--destructive); padding-left:8px; }
+#viewport { position:relative; background:var(--muted); border-radius:var(--radius); overflow:hidden; }
+#viewport:fullscreen,#viewport.wide { display:flex; align-items:center; height: min(74vh,800px); }
+#viewport:fullscreen { height:100vh; }
+#viewport:fullscreen #scene,#viewport.wide #scene { max-height:100%; }
+#views,#modes { gap:2px; border-radius:9px; padding:3px; background:var(--muted); }
+#views { position:absolute; bottom:6px; left:50%; transform:translateX(-50%); flex-wrap:nowrap; background:var(--card); box-shadow:0 1px 6px #0001; }
+#scene { margin-bottom:32px; }
+#views button,#modes button,#filters button,#zoomPlot { font-size:12px; padding:0 9px; height:27px; box-shadow:none; border:0; color:var(--muted-foreground); background:transparent; }
+#views button:hover,#modes button[aria-pressed=true],#filters button[aria-pressed=true],#zoomPlot:hover { color:var(--foreground); background:var(--muted); }
+#modes button[aria-pressed=true] { background:var(--card); box-shadow:0 1px 3px #0001; }
+#filters { gap:4px; margin-top:6px; }
+#filters button::before { content:""; background:var(--swatch); width:9px; height:9px; border-radius:50%; }
+#filters button[aria-pressed=false] { text-decoration:line-through; }
+#filters button[aria-pressed=false]::before { background:transparent; border:1px solid var(--swatch); }
+#compare section { font-variant-numeric:tabular-nums; line-height:1.65; }
+#review { padding-top:12px; border-top:1px solid var(--border); }
+#confirm p { font-size:13px; margin-bottom:10px; }
+#start { width:100%; height:38px; }
+#receipt,#timing,#reading { font-size:12px; color:var(--muted-foreground); font-variant-numeric:tabular-nums; }
+#plot { max-height:none; height:156px; cursor:crosshair; touch-action:pan-y; }
+#plot.expanded { height:300px; }
+#photo { cursor:zoom-in; }
+#photo.expanded { max-height:80vh; cursor:zoom-out; }
+#tempdate { font-size:12px; color:var(--muted-foreground); }
+.estimates { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:5px; }
+.estimates div { display:grid; flex:1; min-width:max-content; }
+.estimates strong { font-size:16px; letter-spacing:-.02em; line-height:1.4; }
+#details { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }

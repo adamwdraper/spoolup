@@ -15,9 +15,9 @@ Start onboarding with MCP `get_status` or `./setup status --json` on the user's 
 
 ## Printing through MCP
 
-Use the [MCP guide](docs/mcp.md). Select the managed host. Use `get_printer`, `get_job` and `list_files` for live evidence. Use the agent’s slicer and `preview_print` for the requested revision. Preserve originals and distinguish supplied toolpaths from model geometry. Keep snapshots private and request them only when wanted.
+Use the [MCP guide](docs/mcp.md). Select the managed host. Use `get_printer`, `get_job` and `list_files` for live evidence. Use `preview_model` for design review and `inspect_slice` for quiet checks. Preserve originals and distinguish supplied toolpaths from model geometry. Keep snapshots private and request them only when wanted.
 
-On user direction, use `upload_file` and read `operation_status` until receipt and revision are verified. Only `start_print` and `control_print` initiate or change jobs. Bind Start to the exact path, revision and shared start request ID. Bind controls to the current job ID. Never replay uncertain actions. No extra approval script is required for clear user intent. Use `monitor_print` and matching terminal events for outcomes. Use host delivery if available and disclose when later notification is unavailable. Never claim completion from idle or 100% alone.
+For a requested print, `prepare_print` includes Preview and verification. For review before upload, set `preview_only` and let the maker advance that card. Use `operation_status` for receipt. Leave **Start print** to the maker in Preview. Never simulate the click or invoke `start_print` from chat. Use `get_job` for a quiet read and `show_print` for the live card. Bind controls to the current job ID. Never replay uncertain actions. Use `monitor_print` and matching terminal events for outcomes. Use host delivery if available and disclose when later notification is unavailable. Never claim completion from idle or 100% alone.
 
 ## Developing SpoolUp
 

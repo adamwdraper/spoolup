@@ -63,9 +63,9 @@ git diff --check
 
 All views and the gallery share the shadcn/ui Zinc theme. The host theme takes precedence over system appearance. Edit `ui/zinc.css`, then run `sh ui/build.sh` with Node and npm to regenerate the packaged `spoolup/mcp/ui.css`. The generated stylesheet is embedded in each resource. The installed MCP needs no Node runtime or remote styles.
 
-Build the offline Apps gallery with `.venv/bin/python tests/gallery.py .venv/gallery.html` and open the generated HTML locally. The page runs the packaged views against synthetic responses in a sandbox. Replay resets the selected example. No MCP connection is needed.
+Build the offline Apps gallery with `.venv/bin/python tests/gallery.py .venv/gallery.html` and open the generated HTML locally. The page runs the packaged views against synthetic responses in a sandbox. Replay resets the selected example. Print preview simulates approval, warm-up and completion in two stacked cards. Review before upload adds the in-place preparation step. Model preview has no transfer controls. No MCP connection is needed.
 
-With Codex installed, run `.venv/bin/python tests/codex_smoke.py` before shipping MCP changes. The real Codex app server uses a temporary registration, reads all four views and calls `operation_status` with a synthetic ID in an ephemeral thread. This tests client-side protocol validation without a model turn or printer access.
+With Codex installed, run `.venv/bin/python tests/codex_smoke.py` before shipping MCP changes. The real Codex app server uses a temporary registration, reads all three views, previews a synthetic STL and calls `operation_status` with a synthetic ID in an ephemeral thread. This tests client-side protocol validation without a model turn or printer access.
 
 Verify that no tests were skipped. The suite uses synthetic events over a Unix socket, concurrent publication in a temporary folder and mock printer calls. The CLI and wizard stay independent of MCP dependencies. The [compatibility table](mcp.md#compatibility-and-test-record) distinguishes the official Apps bridge from a desktop client.
 

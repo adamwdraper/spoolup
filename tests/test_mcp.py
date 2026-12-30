@@ -275,7 +275,7 @@ class Foundation(unittest.TestCase):
         results = {r["id"]: r["result"] for r in map(json.loads, p.stdout.splitlines())}
         self.assertEqual(results[0]["supportedVersions"][0], server.MODERN)
         self.assertEqual(len(results[1]["tools"]), len(self.r.tools))
-        self.assertEqual(len(results[2]["resources"]), 4)
+        self.assertEqual(len(results[2]["resources"]), 3)
         self.assertTrue(results[3]["isError"])
         self.assertNotIn("ttlMs", results[3])
         for i in (0, 1, 2, 4, 5):
@@ -451,7 +451,7 @@ class TextOnly(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "trophy.gcode"
-            target.write_bytes(b"; synthetic\nG1 Y0\n")
+            target.write_bytes(b"; synthetic\nG1 X5 Y5 Z0.2\nG1 X15 E1\n")
             code = """
 import sys
 from pathlib import Path
@@ -488,9 +488,9 @@ server.main()
                     self.assertNotIn(directory, result.content[0].text)
                     return json.loads(result.content[0].text)
 
-                preview = await call("preview_print", file=str(target))
+                preview = await call("inspect_slice", file=str(target))
                 op = await call(
-                    "upload_file",
+                    "prepare_print",
                     file=str(target),
                     revision=preview["revision"],
                     request_id="transfer",
@@ -500,12 +500,12 @@ server.main()
                     if state.get("verified"):
                         break
                     await asyncio.sleep(0.01)
-                started = await call(
-                    "start_print",
-                    path=state["path"],
-                    revision=state["revision"],
-                    request_id=state["start_request_id"],
-                )
-                self.assertTrue(started["observed"])
-                final = await call("monitor_print", job_id=started["tracked_job"])
-                self.assertEqual(final["terminal"]["terminal"], "completed")
+                self.assertTrue(state["verified"])
+                self.assertNotIn("start_request_id", state)
+                # Chat cannot start a job using the visible transfer result.
+                denied = await client.call_tool("start_print", dict(
+                    host="demo", path=state["path"], revision=state["revision"],
+                    access_id=state["access_id"], request_id="from-chat"))
+                self.assertTrue(denied.isError)
+                self.assertEqual(denied.structuredContent["error"]["code"], "review_required")
+                self.assertEqual((await call("get_job"))["job"]["state"], "idle")

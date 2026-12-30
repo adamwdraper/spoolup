@@ -17,7 +17,8 @@ try:
     from PIL import Image
 
     from spoolup.mcp import events, files, runtime
-    from spoolup.transport import Intervention
+    from spoolup.mcp.server import tool_result
+    from spoolup.transport import Intervention, ResponseError
 except ImportError:
     raise unittest.SkipTest("install .[mcp,test]")
 
@@ -34,6 +35,8 @@ class Synthetic:
         self.logins = 0
         self.lost = False
         self.fault = ""
+        self.profile_id = "primary"
+        self.deny_profiles = False
 
     def __enter__(self):
         self.logins += 1
@@ -75,8 +78,10 @@ class Synthetic:
                 raise OSError("private")
             return {}
         if url == "/api/connection":
-            return {"current": {"state": self.state, "profile": "primary"}}
+            return {"current": {"state": self.state, "profile": self.profile_id}}
         if url == "/api/printerprofiles":
+            if self.deny_profiles:
+                raise ResponseError(403)
             return {
                 "profiles": {
                     "primary": {
@@ -149,7 +154,7 @@ class Trophy(unittest.TestCase):
         self.addCleanup(self.r.close)
         self.api = Synthetic()
         self.slice = self.home / "four.gcode"
-        self.slice.write_bytes(b"; 101.6 mm PLA\nG1 Y0\n")
+        self.slice.write_bytes(b"; 101.6 mm PLA\nG1 X5 Y5 Z0.2\nG1 X15 E1\n")
         for target, value in [
             (runtime, "trust"),
             (runtime.printer, "new_login"),
@@ -174,7 +179,8 @@ class Trophy(unittest.TestCase):
         return data
 
     def transfer(self):
-        response = self.call("upload_file", file=str(self.slice), request_id=runtime.token())
+        previous = self.api.file
+        response = self.call("prepare_print", file=str(self.slice), request_id=runtime.token())
         for i in range(300):
             x = self.call("operation_status", operation_id=response["operation_id"])
             if x["outcome"] != "partial":
@@ -182,8 +188,130 @@ class Trophy(unittest.TestCase):
             time.sleep(0.005)
         self.assertTrue(x.get("verified"), x)
         self.assertEqual(x["revision"], hashlib.sha256(self.slice.read_bytes()).hexdigest())
+        self.assertEqual(previous, self.api.file)
+        self.assertNotIn("start_request_id", x)
+        self.assertNotIn("start_request_id", tool_result(response)["content"][0]["text"])
+        return {"path": x["path"], "revision": x["revision"], "access_id": x["access_id"],
+                "request_id": response["_meta"]["start_request_id"]}
+
+    def deferred(self):
+        result = self.call("prepare_print", file=str(self.slice), preview_only=True,
+                           request_id=runtime.token())
+        self.assertEqual(result["phase"], "preview_only")
+        self.assertFalse(self.api.storage)
+        self.assertEqual(self.api.logins, 0)
+        status = self.call("operation_status", operation_id=result["operation_id"])
+        self.assertNotIn("_meta", status)
+        self.assertNotIn("prepare_ticket", tool_result(result)["content"][0]["text"])
+        return {"operation_id": result["operation_id"], "ticket": result["_meta"]["prepare_ticket"]}
+
+    def test_quiet_inspection_and_duplicate_preparation(self):
+        args = self.deferred()
+        self.assertNotIn("_meta", self.r.tools["inspect_slice"])
+        result = self.call("inspect_slice", file=str(self.slice))
+        self.assertEqual(result["layer_count"], 1)
+        self.assertNotIn("_meta", result)
+        self.assertNotIn("view_uri", result)
+        self.assertEqual(self.api.logins, 0)
+        self.assertEqual(self.call("confirm_preparation", **dict(args, ticket="wrong-ticket"))
+                         ["error"]["code"], "review_required")
+        self.assertEqual(self.call("confirm_preparation", **args)["phase"], "queued")
+        self.assertEqual(self.call("confirm_preparation", **args)["error"]["code"], "review_required")
+        for _ in range(20):
+            row = self.call("operation_status", operation_id=args["operation_id"], wait_seconds=1)
+            if row.get("verified"):
+                break
+        self.assertTrue(row["verified"])
+        self.assertEqual(len(self.api.storage), 1)
         self.assertFalse(self.api.file)
-        return {"path": x["path"], "revision": x["revision"], "request_id": x["start_request_id"]}
+
+    def test_changed_and_superseded_local_slices(self):
+        first = self.deferred()
+        second = self.deferred()
+        self.assertEqual(self.call("confirm_preparation", **first)["error"]["code"], "review_required")
+        self.slice.write_text("G1 X20 E1")
+        self.call("confirm_preparation", **second)
+        for _ in range(20):
+            row = self.call("operation_status", operation_id=second["operation_id"], wait_seconds=1)
+            if row.get("error"):
+                break
+        self.assertEqual(row["error"]["code"], "changed_file")
+        self.assertFalse(self.api.storage)
+
+    def test_review_scope(self):
+        self.assertEqual(self.r.tools["start_print"]["_meta"]["ui"]["visibility"], ["app"])
+        for name in ("get_job", "monitor_print", "detect_printers", "verify_printer", "configure_printer"):
+            self.assertNotIn("_meta", self.r.tools[name])
+        args = self.transfer()
+        for update in [dict(path="other.gcode"), dict(revision="0"*64), dict(access_id="another-id")]:
+            result = self.call("start_print", **{**args, **update})
+            self.assertEqual(result["error"]["code"], "review_mismatch")
+        self.assertFalse(self.api.file)
+        self.assertTrue(self.call("show_print")["job"])
+        self.assertTrue(self.call("start_print", **args)["observed"])
+
+    def test_superseded_and_expired_reviews(self):
+        args = self.transfer()
+        op = next(iter(self.r.operations))
+        newer = self.transfer()
+        self.assertEqual(self.call("operation_status", operation_id=op)["review_state"], "superseded")
+        self.assertEqual(self.call("start_print", **args)["error"]["code"], "review_required")
+        model = self.home / "new.stl"
+        model.write_text("solid sample\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendsolid")
+        self.assertTrue(self.call("preview_model", file=str(model))["geometry_available"])
+        self.assertEqual(self.call("start_print", **newer)["error"]["code"], "review_required")
+        self.assertFalse(self.api.file)
+        latest = self.transfer()
+        self.r.logout("demo")
+        self.assertEqual(self.call("start_print", **latest)["error"]["code"], "access_expired")
+        self.assertFalse(self.api.file)
+
+    def test_unresolved_profile_blocks_transfer_and_start(self):
+        for denied in (True, False):
+            self.api.deny_profiles = denied
+            self.api.profile_id = "primary" if denied else "missing"
+            response = self.call("prepare_print", file=str(self.slice), request_id=runtime.token())
+            for _ in range(10):
+                row = self.call("operation_status", operation_id=response["operation_id"], wait_seconds=1)
+                if row["error"]:
+                    break
+            self.assertEqual(row["error"]["code"], "profile_unavailable")
+            self.assertFalse(self.api.storage)
+            self.api.deny_profiles = False
+            self.api.profile_id = "primary"
+            args = self.transfer()
+            self.api.deny_profiles = denied
+            self.api.profile_id = "primary" if denied else "missing"
+            before = list(self.api.posts)
+            self.assertEqual(self.call("start_print", **args)["error"]["code"], "profile_unavailable")
+            self.assertEqual(self.api.posts, before)
+            self.api.storage.clear()
+
+    def test_duplicate_preparation_preserves_verified_review(self):
+        args = dict(file=str(self.slice), request_id=runtime.token())
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.call("prepare_print", **args), range(2)))
+        original, = [r for r in results if not r["error"]]
+        self.assertEqual([r["error"]["code"] for r in results if r["error"]], ["duplicate_request"])
+        for _ in range(10):
+            row = self.call("operation_status", operation_id=original["operation_id"], wait_seconds=1)
+            if row.get("verified"):
+                break
+        self.assertTrue(row["verified"])
+        self.assertEqual(self.call("prepare_print", **args)["error"]["code"], "duplicate_request")
+        result = self.call("start_print", path=row["path"], revision=row["revision"],
+                           access_id=row["access_id"], request_id=original["_meta"]["start_request_id"])
+        self.assertTrue(result["observed"])
+
+    def test_changed_profile_and_invalid_slice(self):
+        args = self.transfer()
+        self.api.model = "Other"
+        self.assertEqual(self.call("start_print", **args)["error"]["code"], "profile_changed")
+        self.slice.write_bytes(b"G1 Y0\n")
+        result = self.call("prepare_print", file=str(self.slice), request_id=runtime.token())
+        self.assertEqual(result["error"]["code"], "no_printable_paths")
+        self.assertFalse(self.api.file)
+        self.assertEqual(len(self.api.storage), 1)
 
     def test_trophy(self):
         info = self.call("get_printer")
@@ -208,7 +336,7 @@ class Trophy(unittest.TestCase):
         self.assertEqual(
             self.call("monitor_print", job_id=ref)["terminal"]["terminal"], "completed"
         )
-        args.update(request_id=runtime.token())
+        args = self.transfer()
         second = self.call("start_print", **args)["job"]["job_id"]
         self.assertNotEqual(second, ref)
         self.assertEqual(
@@ -226,7 +354,7 @@ class Trophy(unittest.TestCase):
             self.call("monitor_print", job_id=second)["terminal"]["terminal"], "cancelled"
         )
         self.assertEqual(self.api.logins, 1)
-        self.assertEqual(len(self.api.posts), 6)
+        self.assertEqual(len(self.api.posts), 7)
 
     def test_replacement_and_loss(self):
         args = self.transfer()
@@ -235,10 +363,10 @@ class Trophy(unittest.TestCase):
         self.assertEqual(self.call("start_print", **args)["error"]["code"], "changed_file")
         self.api.storage[args["path"]] = original
         self.api.lost = True
-        args.update(request_id=runtime.token())
+        args = self.transfer()
         self.assertEqual(self.call("start_print", **args)["outcome"], "uncertain")
         self.call("start_print", **args)
-        self.assertEqual(len(self.api.posts), 2)
+        self.assertEqual(len(self.api.posts), 3)
         self.api.state = "Operational"
         self.assertIsNone(self.call("monitor_print", job_id=self.api.events.latest)["terminal"])
 
@@ -352,7 +480,7 @@ class Trophy(unittest.TestCase):
         self.assertEqual(info["profile"]["volume"]["width"], 250 if model == "MK2.5" else 300)
         self.assertEqual(info["profile"]["nozzle_mm"], 0.4)
         original = self.home / "first.gcode"
-        original.write_bytes(b"; 101.6 mm Tough PLA\nG1 Y-3\n")
+        original.write_bytes(b"; 101.6 mm Tough PLA\nG1 Y-3\nG1 X1 E1\n")
         estimates = [
             {
                 "label": "4 inch · 101.6 mm",
@@ -366,7 +494,7 @@ class Trophy(unittest.TestCase):
             {"label": "Prior ABS preset"},
         ]
         first = self.call(
-            "preview_print",
+            "prepare_print", preview_only=True, request_id=runtime.token(),
             file=str(original),
             warning="Priming move below Y minimum",
             highlight=[[0, 0, 0], [1, -3, 0]],
@@ -378,10 +506,9 @@ class Trophy(unittest.TestCase):
             b"solid test\nvertex 0 0 0\nvertex 1 0 101.6\nvertex 0 1 0\nendsolid"
         )
         second = self.call(
-            "preview_print",
+            "prepare_print", preview_only=True, request_id=runtime.token(),
             file=str(self.slice),
             model=str(model_file),
-            layers=[{"number": 1, "paths": [[[0, 0, 0.15], [1, 0, 0.15]]]}],
             estimates=estimates[:1],
         )
         self.assertNotEqual(first["revision"], second["revision"])
@@ -390,7 +517,7 @@ class Trophy(unittest.TestCase):
         self.assertNotIn("mesh", response["content"][0]["text"])
         if interactive:
             self.assertTrue(response["_meta"]["mesh"])
-            for view in ("preview", "transfer", "monitor"):
+            for view in ("preview", "monitor"):
                 self.assertTrue(views.resource("ui://spoolup/" + view)["text"])
         else:
             self.assertIn("22.2", response["content"][0]["text"])

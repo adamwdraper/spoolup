@@ -17,7 +17,7 @@ const calls=[]
 let hidden=false,fail=false,state='printing',phase='sending',result,done=false
 function push(msg){frame.contentWindow.postMessage({jsonrpc:'2.0',...msg},'*')}
 function job(){return {host:'demo',access_id:'aaaaaaaa',events_connected:true,temperature_status:'observed',
- job:{state,job_id:'bbbbbbbb',selected_file:'<img onerror=alert(1)>',remaining_seconds:0,completion_percent:30},
+ job:{state,job_id:'bbbbbbbb',selected_file:'<img onerror=alert(1)>',elapsed_seconds:90,remaining_seconds:0,completion_percent:30},
  temperatures_c:{bed:{actual:calls.length,target:50}},sample_time:new Date().toISOString(),
  terminal:done?{terminal:'completed',evidence:'PrintDone',path:'slice.gcode'}:null}}
 window.onmessage=e=>{
@@ -42,7 +42,7 @@ window.onmessage=e=>{
    push({id,result:{structuredContent:result,isError:!!result.error}})
    return
   }
-  if(name==='operation_status')Object.assign(r,{sent:calls.length,total:10,phase,received:phase!=='sending',verified:phase==='verified'})
+  if(name==='operation_status')Object.assign(r,{path:result.path,revision:result.revision,sent:calls.length,total:10,phase,received:phase!=='sending',verified:phase==='verified'})
   if(name==='start_print')r.observed=true
   push({id,result:{structuredContent:r,_meta:meta,isError:!!r.error}})
  }
@@ -142,7 +142,9 @@ class Apps(unittest.TestCase):
         self.assertEqual(len(self.times("operation_status")), 2)
 
     def test_transfer(self):
-        self.open("transfer", {"operation_id": "cccccccc", "phase": "queued", "revision": "a" * 64})
+        self.open("preview", {"operation_id": "cccccccc", "phase": "queued", "revision": "a" * 64,
+                              "start_request_id": "review-fixture", "path": "sample.gcode",
+                              "layers": [{"number":1,"paths":[[[1,1,0.2],[6,8,0.2]]]}]})
         self.assertFalse(self.f.locator("#rev").count())
         self.assertFalse(self.f.inner_text("#stamp"))
         for _ in range(3):
@@ -156,10 +158,15 @@ class Apps(unittest.TestCase):
         self.f.evaluate(
             "document.querySelector('#start').click();document.querySelector('#start').click()"
         )
+        self.advance(0)
+        self.assertEqual(len(self.times("start_print")), 0)
+        self.f.locator("#start").press("Enter")
         self.advance(1800)
+        self.assertTrue(self.f.locator("#live #state").is_visible())
+        self.assertTrue(self.f.locator("#scene").is_visible())
         self.assertNotIn("SHA", self.f.inner_text("body"))
         self.assertEqual(len(self.times("start_print")), 1)
-        self.assertEqual(len(self.times("operation_status")), 6)
+        self.assertEqual(len(self.times("operation_status")), 7)
 
     def test_preview(self):
         self.open(
@@ -170,11 +177,13 @@ class Apps(unittest.TestCase):
                 "revision": "a" * 64, "geometry_revision": "b" * 64,
             },
         )
+        self.f.locator("#layer").press("Home")
+        self.assertEqual(self.f.inner_text("#index"), "1 / 2")
         self.f.locator("#layer").press("ArrowRight")
-        self.assertEqual(self.f.inner_text("#index"), "2")
+        self.assertEqual(self.f.inner_text("#index"), "2 / 2")
         scene = self.f.locator("#scene")
         self.assertEqual(self.f.locator("input").count(), 1)
-        self.assertEqual(self.f.inner_text("#host"), "SpoolUp · demo")
+        self.assertEqual(self.f.inner_text("#host"), "SpoolUp · Print preview · demo")
         self.assertEqual(self.f.inner_text("#stamp"), "")
 
         def pixels():
@@ -195,11 +204,37 @@ class Apps(unittest.TestCase):
         self.assertNotEqual(rotated, pixels())
         scene.dblclick()
         self.assertEqual(initial, pixels())
-        self.assertEqual(self.f.inner_text("#index"), "2")
+        self.assertEqual(self.f.inner_text("#index"), "2 / 2")
         self.assertEqual(self.page.evaluate("calls.length"), 0)
 
+    def test_large_review_and_missing_delivery(self):
+        from spoolup.mcp.server import tool_result
+
+        layers = [{"number": i, "paths": [[[1, 1, 0.2], [6, 8, 0.2]]]} for i in range(1, 71)]
+        response = tool_result(dict(
+            kind="slice", operation_id="cccccccc", phase="queued", revision="a" * 64,
+            path="sample.gcode", error=None,
+            _meta=dict(mesh="A" * 528000, layers=layers, start_request_id="review-fixture"),
+        ))
+        self.assertIn("preview_gzip", response["_meta"])
+        self.assertNotIn("review-fixture", str(response["content"]))
+        self.open("preview", {**response["structuredContent"], **response["_meta"]})
+        self.advance(50)
+        self.assertEqual(self.f.inner_text("#index"), "70 / 70")
+        self.assertTrue(self.f.locator("#design").is_visible())
+        self.assertTrue(self.f.locator("#start").is_disabled())
+        self.page.evaluate("phase='verified'")
+        self.advance(1000)
+        self.assertTrue(self.f.locator("#start").is_enabled())
+        for meta in ({}, {"preview_gzip": "invalid"}):
+            self.page.evaluate("meta=>push({method:'ui/notifications/tool-result',params:{_meta:meta}})", meta)
+            self.f.wait_for_selector("#status:has-text('Preview data unavailable')")
+            self.assertEqual(self.f.locator("#start, #scene").count(), 0)
+        self.assertFalse(self.times("start_print"))
+
     def test_theme_change_preserves_controls(self):
-        self.open("preview", {"revision": "fixture", "profile": {"volume": {"width": 200, "depth": 200}}})
+        self.open("preview", {"revision": "fixture", "profile": {"volume": {"width": 200, "depth": 200}},
+                              "layers": [{"number": 1, "paths": [[[1,1,0.2],[6,8,0.2]]]}]})
         self.page.emulate_media(color_scheme="dark")
         self.f.wait_for_selector("html.dark", state="attached")
         self.f.locator("#scene").press("ArrowRight")
@@ -237,6 +272,49 @@ class Apps(unittest.TestCase):
         count = len(self.times("monitor_print"))
         self.advance(20000)
         self.assertEqual(len(self.times("monitor_print")), count)
+
+    def test_plot_inspection(self):
+        self.open("monitor", {})
+        self.advance(5000)
+        self.f.locator("#zoomPlot").press("Enter")
+        self.assertEqual(self.f.locator("#zoomPlot").get_attribute("aria-pressed"), "true")
+        self.f.locator("#plot").press("ArrowLeft")
+        self.assertIn("Bed", self.f.inner_text("#reading"))
+        self.assertIn("elapsed", self.f.inner_text("#timing"))
+        self.page.evaluate("window.delay=true")
+        self.page.evaluate("""() => {
+          const r=job()
+          r.current_fault="MINTEMP BED"
+          r.temperature_status="unavailable"
+          r.temperatures_c={}
+          push({method:"ui/notifications/tool-result",params:{structuredContent:r}})
+        }""")
+        self.advance(0)
+        self.assertIn("MINTEMP BED", self.f.inner_text("#fault"))
+
+    def test_monitor_heater_colors(self):
+        self.open("monitor", {})
+        self.page.evaluate("window.delay=true")
+
+        def swatches(keys):
+            self.page.evaluate(
+                """keys=>{
+                  const r=job()
+                  r.temperatures_c=Object.fromEntries(keys.map(k=>[k,{actual:40,target:60}]))
+                  push({method:'ui/notifications/tool-result',params:{structuredContent:r}})
+                }""", keys,
+            )
+            self.advance(0)
+            return self.f.locator("#temps p").evaluate_all(
+                "rows=>rows.map(row=>getComputedStyle(row,'::before').backgroundColor)"
+            )
+
+        keys = ["tool0", "bed", "chamber", "tool1", "tool2"]
+        for theme in ("light", "dark"):
+            self.page.emulate_media(color_scheme=theme)
+            colors = swatches(keys)
+            self.assertEqual(len(set(colors)), len(keys))
+            self.assertEqual(swatches(["bed", "tool0"]), [colors[1], colors[0]])
 
     def test_monitor_startup_and_faults(self):
         self.open("monitor", {})
@@ -317,6 +395,7 @@ class Apps(unittest.TestCase):
         def dispatch(params):
             assert params["name"] in {
                 "operation_status",
+                "confirm_preparation",
                 "start_print",
                 "monitor_print",
                 "get_job",
@@ -366,26 +445,34 @@ class Apps(unittest.TestCase):
             p.evaluate("bridge.teardownResource({})")
 
         preview = fixture.call(
-            "preview_print",
-            file=str(fixture.slice),
-            estimates=[{"label": "Four inches", "grams": 22.2}],
+            "prepare_print", preview_only=True, request_id="deferred-review",
+            file=str(fixture.slice), estimates=[{"label": "Four inches", "grams": 22.2}],
         )
         p, f = show("preview", preview)
         self.assertIn("22.2", f.inner_text("#compare"))
+        self.assertFalse(f.locator("#start").is_visible())
+        self.assertFalse(fixture.api.storage)
+        f.locator("#scene").evaluate("canvas=>canvas.dataset.original='true'")
+        f.locator("#prepare").click()
+        f.locator("#start").wait_for()
+        self.assertEqual(f.locator("#scene").get_attribute("data-original"), "true")
+        self.assertFalse(f.locator("#prepare").is_visible())
+        self.assertFalse(fixture.api.file)
         p.evaluate("bridge.teardownResource({})")
         transfer = fixture.call(
-            "upload_file", file=str(fixture.slice), request_id="synthetic-transfer"
+            "prepare_print", file=str(fixture.slice), request_id="synthetic-transfer"
         )
-        p, f = show("transfer", transfer)
+        p, f = show("preview", transfer)
         f.locator("#start").click()
-        f.get_by_text("Printing ·", exact=False).wait_for()
+        f.get_by_text("Print started ·", exact=False).wait_for()
         p.evaluate("bridge.teardownResource({})")
         status = fixture.call("operation_status", operation_id=transfer["operation_id"])
         duplicate = fixture.call(
             "start_print",
             path=status["path"],
             revision=status["revision"],
-            request_id=status["start_request_id"],
+            access_id=status["access_id"],
+            request_id=transfer["_meta"]["start_request_id"],
         )
         self.assertEqual(duplicate["error"]["code"], "duplicate_request")
         p, f = show("monitor", fixture.call("get_job"))

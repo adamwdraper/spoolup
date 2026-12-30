@@ -20,6 +20,8 @@ nav button[aria-current=true]{color:var(--foreground);background:var(--backgroun
 aside button[aria-current=true],aside button:hover{background:var(--accent);color:var(--foreground)}
 .grid{display:grid;grid-template-columns:236px 1fr;gap:28px;align-items:start}
 aside{max-height:68vh;overflow:auto;padding-right:6px}
+aside h2{font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;margin:18px 12px 5px;color:var(--muted-foreground)}
+aside h2:first-child{margin-top:0}
 aside button{justify-content:flex-start;width:100%;gap:12px;margin-bottom:2px;font-size:13px}
 small{font-variant-numeric:tabular-nums}
 article{min-width:0}.bar{justify-content:space-between;margin-bottom:14px}
@@ -39,7 +41,7 @@ footer{padding:12px 0}#choose{display:none;width:100%;margin-bottom:12px}
 </article></div></main>
 <script>
 const apps=/*RESOURCES*/null, $=id=>document.getElementById(id);
-const sections={setup:"Setup",preview:"Print preview",transfer:"Transfer",monitor:"Monitor"};
+const sections={setup:"Setup",preview:"Preview",monitor:"Print"};
 const states=[], add=(view,label,data,mode="",note="")=>states.push({view,label,data,mode,note});
 const sequence={
  insert_sd_card:"Insert card",image:"Check image",download:"Download",authorize_wifi:"Wi-Fi approval",
@@ -88,26 +90,75 @@ for(let i=1;i<rings.length;i++)for(let j=0;j<32;j++){
 const mesh=btoa(String.fromCharCode(...new Uint8Array(new Float32Array(facets).buffer)));
 const revision="8fa21d74".repeat(8),path="trophy-101mm.gcode";
 const model={kind:"model",mesh,revision,profile:{model:"Prusa MK2.5",volume:{width:250,height:200,depth:210,origin:"lowerleft"}}};
-const slice={...model,kind:"slice",layers:rings.slice(0,10).map((points,i)=>({number:i+1,paths:[points.map(([x,y,z])=>[125+x,105+y,z])]})),
- estimates:[{label:"Trophy",material:"PLA",grams:22.2,seconds:9840,layer_mm:0.15,infill_percent:12,supports:false}]};
-add("preview","Model only",model);
-add("preview","Slice and layers",slice);
-add("preview","Highlighted move",{...slice,warning:"Priming move outside the bed",highlight:[[12,-3,0],[201,-3,0]]});
-add("preview","Compare estimates",{...slice,estimates:[...slice.estimates,{label:"Fine detail",seconds:14040,grams:23,layer_mm:0.1}]});
-add("preview","Paths only",{...slice,mesh:null});
-add("preview","No bed data",{kind:"model",revision});
-const upload={operation_id:"sample-upload",path,revision,total:8400000,sent:0};
+// Sampled sections of a synthetic trophy. No printable file is generated.
+const layers=Array.from({length:90},(_,z)=>{
+ const i=rings.findIndex(r=>r[0][2]>=z);
+ const [a,,low]=rings[Math.max(0,i-1)][0],[b,,high]=rings[i][0];
+ const r=a+(b-a)*(z-low)/(high-low||1);
+ const circle=(size)=>ring(size,z).map(([x,y,z])=>[125+x,105+y,z]);
+ const paths=[circle(r),circle(r-1.3)],types=["perimeter","perimeter"];
+ if(z<54 && z%3===0) {
+   for(let y=-r+3;y<r-3;y+=4) {
+     const x=Math.sqrt((r-2)**2-y*y);
+     paths.push([[125-x,105+y,z],[125+x,105+y,z]]);
+     types.push("infill");
+   }
+ }
+ if(z<52 && z>8){
+   for(const x of [99,151]){
+     paths.push([[x-2,101,z],[x+2,101,z],[x+2,109,z],[x-2,109,z],[x-2,101,z]]);
+     types.push("support");
+   }
+ }
+ paths.push([[125+r,105,z],[125-r,105,z]]);
+ types.push("travel");
+ return {number:z+1,paths,types};
+});
+const slice={...model,kind:"slice",layers,
+ estimates:[{label:"Workshop trophy",material:"Yellow PLA",grams:22.2,seconds:9840,layer_mm:0.2,infill_percent:12,supports:true}]};
+const upload={...slice,operation_id:"sample-upload",access_id:"fixture",start_request_id:"simulated-only",path,revision,total:8400000,sent:0};
+const ready={...upload,phase:"verified",verified:true,sent:upload.total,received:true};
+const deferred={...upload,phase:"preview_only",prepare_ticket:"demo-only"};
+add("preview","Model preview",model,"","Inspect an STL. Rotate, pan or zoom without preparing a print.");
+add("preview","Print preview",ready,"demo","Press Start print to simulate warm-up, printing and completion below this preview.");
+add("preview","Review before upload",deferred,"deferred","Choose Prepare for printing to simulate upload and verification here. Start print is a separate action.");
+add("preview","Tinted model",{...model,color:"#d25c32"});
+add("preview","Partial toolpaths",{...ready,partial_paths:true,sampled:true,layer_count:448});
+add("preview","Highlighted move",{...ready,warning:"Priming move outside the bed",highlight:[[12,-3,0],[201,-3,0]]});
+add("preview","Compare estimates",{...ready,estimates:[...slice.estimates,{label:"Fine detail",seconds:14040,grams:23,layer_mm:0.1}]});
+add("preview","Paths only",{...ready,mesh:null});
+add("preview","No bed data",{...ready,profile:null});
+add("preview","First layer",{...ready,layers:[slice.layers[0]]});
+const shieldLayers=Array.from({length:42},(_,i)=>{
+ const z=(i+1)*.2;
+ const circle=(r,x=125,y=105)=>ring(r,z).map(([a,b])=>[x+a,y+b,z]);
+ const paths=[circle(i<10?22:12),circle(8)],types=["perimeter","perimeter"];
+ if(i<10){
+   for(const [x,y] of [[108,105],[142,105],[125,88],[125,122]]){
+     paths.push(circle(1.8,x,y)); types.push("perimeter");
+   }
+ }
+ return {number:i+1,paths,types};
+});
+add("preview","Camera shield",{...ready,path:"camera-shield.gcode",mesh:null,layers:shieldLayers,
+ estimates:[{label:"Camera shield · Holes up",material:"Black PLA",seconds:1093,grams:2.87,layer_mm:.2}]},
+ "","Illustrative paths for the four alignment holes. Choose Top, then move the layer slider to inspect the flange.");
+
+add("preview","Review expired",{...ready,review_state:"expired"});
+add("preview","Superseded",{...ready,review_state:"superseded"});
 for(const [phase,label] of Object.entries({queued:"Queued",authorizing:"Mac login",sending:"Sending",awaiting_receipt:"Awaiting receipt",verifying:"Verify bytes",verified:"Verified",failed:"Failed",uncertain:"Uncertain"})){
  const x={...upload,phase,sent:phase==="sending"?3200000:["queued","authorizing"].includes(phase)?0:upload.total,
  bytes_per_second:520000,eta_seconds:10,received:["verified","verifying"].includes(phase),verified:phase==="verified"};
  if(phase==="verified") {
-  for(const [title,mode] of [["Verified",""],["Revision changed","changed"],["Start unconfirmed","unconfirmed"],["Start rejected","reject"]])
-    add("transfer",title,x,mode,"Try Start print to simulate the response. Replay restores the initial state.");
- }else add("transfer",label,x);
+  for(const [title,mode] of [["Revision changed","changed"],["Start unconfirmed","unconfirmed"],["Start rejected","reject"]])
+    add("preview",title,x,mode,"Try Start print to simulate the response. Replay restores the initial state.");
+ }else add("preview",label,x);
 }
-add("transfer","Stalled upload",{...upload,phase:"sending",sent:3200000},"stale");
-const job={selected_file:path,job_id:"demo-run",state:"printing",completion_percent:42.6,remaining_seconds:5640};
+add("preview","Stalled upload",{...upload,phase:"sending",sent:3200000},"stale");
+const job={selected_file:path,job_id:"demo-run",state:"printing",elapsed_seconds:4200,completion_percent:42.6,remaining_seconds:5640};
 const monitor={access_id:"fixture",events_connected:true,job,temperature_status:"observed",temperatures_c:{tool0:{actual:208,target:210},bed:{actual:59,target:60}}};
+add("monitor","Three heaters",monitor,"heat");
+add("monitor","Warm-up fault",monitor,"fault");
 for(const [name,actual] of [["Bed below target",42],["Waiting for progress",60]]){
  add("monitor",name,{...monitor,job:{...job,completion_percent:0,remaining_seconds:null},temperatures_c:{...monitor.temperatures_c,bed:{actual,target:60}}});
 }
@@ -163,9 +214,22 @@ window.onmessage=e=>{
  if(mode==="stale")x.error={code:"Stale · simulated connection loss"};
  if(mode==="expired")x.error={code:"access_expired"};
  if(name==="list_files")x.files=[{revision:mode==="changed"?"different":revision}];
+ if(name==="confirm_preparation"){
+   fixture=x={...x,phase:"sending",sent:3200000,bytes_per_second:520000,eta_seconds:2};
+ }
+ if(mode==="deferred" && name==="operation_status"){
+   if(x.phase==="sending") fixture={...x,phase:"verifying",sent:x.total,received:true};
+   if(x.phase==="verifying") fixture={...x,phase:"verified",verified:true};
+ }
  if(name==="start_print"){
-   if(mode==="reject")x.error={code:"printer_busy"};
-   x.observed=mode!=="unconfirmed";x.job=job;
+   if(mode==="reject")x.error={code:"not_idle"};
+   if(mode==="changed")x.error={code:"changed_file"};
+   x.observed=!x.error && mode!=="unconfirmed";
+   if(x.observed){
+     fixture=x={...monitor,host:fixture.host,sample_time:now(),observed:true,
+       job:{...job,selected_file:fixture.path,completion_percent:0,elapsed_seconds:0,remaining_seconds:null},
+       temperatures_c:{tool0:{actual:23,target:210},bed:{actual:22,target:60}}};
+   }
  }
  if(name==="operation_status"&&["failed","uncertain"].includes(x.phase))x.error={code:x.phase==="failed"?"verification_failed":"receipt_unknown"};
  if(name==="get_camera"){
@@ -183,7 +247,14 @@ window.onmessage=e=>{
  }
  if(name==="monitor_print"||name==="get_job"){
    n++;
-   if(x.job?.completion_percent!==0)x.temperatures_c={tool0:{actual:Math.round(209+3*Math.sin(n)),target:210},bed:{actual:59+n%3,target:60}};
+   if(["demo","deferred","heat","fault"].includes(mode) && x.job?.state==="printing"){
+     const t=mode==="heat"?n+6:n;
+     x.temperatures_c={tool0:{actual:Math.min(210,23+t*38),target:210},bed:{actual:Math.min(60,22+t*7),target:60},chamber:{actual:Math.min(37,20+t*2),target:37}};
+     x.job={...x.job,elapsed_seconds:t*5,completion_percent:Math.max(0,Math.min(100,(t-6)*10)),remaining_seconds:t<6?null:Math.max(0,80-5*t)};
+     if(mode==="fault" && n>=3){x.current_fault="MINTEMP BED";x.job={state:"error",selected_file:path};x.temperature_status="unavailable";}
+     if(["demo","deferred"].includes(mode) && t>=16)x.terminal={terminal:"completed",evidence:"PrintDone",path};
+     fixture=x;
+   }else if(x.job?.completion_percent!==0)x.temperatures_c={tool0:{actual:Math.round(209+3*Math.sin(n)),target:210},bed:{actual:59+n%3,target:60}};
  }
  reply({structuredContent:x,_meta:meta,isError:!!x.error});
 };
@@ -198,14 +269,26 @@ function show(i){
  $("title").textContent=label;$("index").textContent=(current+1)+" / "+states.length;
  $("tabs").replaceChildren(...Object.entries(sections).map(([k,v])=>button(v,k===view,()=>show(states.findIndex(s=>s.view===k)))));
  const group=states.filter(s=>s.view===view);
- $("list").replaceChildren(...group.map((s,j)=>{
+ const headings={"Model preview":"Preview types","Review before upload":"Options and examples","Review expired":"Print review states","Queued":"Transfer states"};
+ $("list").replaceChildren(...group.flatMap((s,j)=>{
    const b=button(s.label,s===states[current],()=>show(states.indexOf(s)));
-   const num=document.createElement("small");num.textContent=String(j+1).padStart(2,"0");b.prepend(num);return b;
+   const num=document.createElement("small");num.textContent=String(j+1).padStart(2,"0");b.prepend(num);
+   if(view==="preview" && headings[s.label]){
+     const h=document.createElement("h2");h.textContent=headings[s.label];return [h,b];
+   }
+   return [b];
  }));
  const active=$("list").querySelector("[aria-current=true]");
  $("list").scrollTop=active.offsetTop-$("list").offsetTop-130;
- $("choose").replaceChildren(...group.map(s=>new Option(s.label,states.indexOf(s),false,s===states[current])));
- $("note").textContent=note||({setup:"Each example stays on the selected step. Approvals happen on the Mac.",preview:"Drag to rotate, scroll to zoom and double-click to reset.",transfer:"The transfer uses a simulated file and stays at the selected stage.",monitor:"Temperature readings accumulate every five seconds. Camera and job controls use simulated responses."})[view];
+ $("choose").replaceChildren();
+ let parent=$("choose");
+ for(const s of group){
+   if(view==="preview" && headings[s.label]){
+     parent=document.createElement("optgroup");parent.label=headings[s.label];$("choose").append(parent);
+   }
+   parent.append(new Option(s.label,states.indexOf(s),false,s===states[current]));
+ }
+ $("note").textContent=note||({setup:"Each example stays on the selected step. Approvals happen on the Mac.",preview:"Drag to rotate, scroll to zoom and double-click to reset.",monitor:"Temperature readings accumulate every five seconds. Camera and job controls use simulated responses."})[view];
  frame=document.createElement("iframe");frame.sandbox="allow-scripts";frame.title=label;
  $("stage").replaceChildren(frame);
  frame.srcdoc=apps[view]+(["camera","noCamera"].includes(mode)?'<script>const watch=new MutationObserver(()=>{const b=document.getElementById("camera");if(b){watch.disconnect();b.click()}});watch.observe(document.body,{subtree:true,childList:true})<\/script>':"");
@@ -215,5 +298,5 @@ $("count").textContent=states.length;
 $("choose").onchange=e=>show(Number(e.target.value));
 $("prev").onclick=()=>show(current-1);$("next").onclick=()=>show(current+1);$("reset").onclick=()=>show(current);
 document.onkeydown=e=>{if(e.target.tagName!=="SELECT"&&["ArrowLeft","ArrowRight"].includes(e.key))show(current+(e.key==="ArrowRight"?1:-1))};
-show(Number(location.hash.slice(1))-1>=0?Math.floor(Number(location.hash.slice(1)))-1:3);
+show(Number(location.hash.slice(1))-1>=0?Math.floor(Number(location.hash.slice(1)))-1:states.findIndex(s=>s.mode==="demo"));
 </script></html>

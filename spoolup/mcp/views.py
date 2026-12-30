@@ -11,14 +11,13 @@ import tempfile
 from pathlib import Path
 
 from ..transport import Intervention
-from .jobs import profile
 from .readings import prepare_upload
-from .setup import HOST, NUMBER, TEXT, obj
+from .setup import BOOL, HOST, ID, NUMBER, TEXT, obj
 
 MIME = "text/html;profile=mcp-app"
 RESOURCES = [
     {"uri": "ui://spoolup/" + name, "name": "SpoolUp " + name, "mimeType": MIME}
-    for name in ("preview", "transfer", "monitor", "setup")
+    for name in ("preview", "monitor", "setup")
 ]
 
 
@@ -33,6 +32,8 @@ def resource(uri):
                 return Path(__file__).with_name(name).read_text()
 
             scripts = [read("bridge.js"), read("app.js")]
+            if item["uri"] == "ui://spoolup/preview":
+                scripts.append(read("preview.js"))
             if item["uri"] == "ui://spoolup/setup":
                 scripts.append(read("setup.js"))
             html = (
@@ -50,16 +51,10 @@ def resource(uri):
     raise Intervention("resource_not_found")
 
 
-def tools(add):
+def tools(add, upload):
+    color = dict(TEXT, pattern="^#[a-fA-F0-9]{6}$")
     point = {"type": "array", "items": NUMBER, "minItems": 3, "maxItems": 3}
     line = {"type": "array", "items": point, "minItems": 2, "maxItems": 5000}
-    layer = obj(
-        {
-            "number": {"type": "integer", "minimum": 1},
-            "paths": {"type": "array", "items": line, "maxItems": 1000},
-        },
-        ["number", "paths"],
-    )
     estimate = obj(
         {
             "label": TEXT,
@@ -72,27 +67,29 @@ def tools(add):
         },
         ["label"],
     )
+    upload.update(
+        color=color, model=TEXT, estimates={"type": "array", "items": estimate, "maxItems": 10},
+        warning=TEXT, highlight=line,
+        preview_only=dict(BOOL, default=False, description="Defer upload until Prepare for printing is pressed."),
+    )
     add(
-        "preview_print",
-        "Preview local STL geometry or a .gcode revision with optional slicer output. XYZ polylines in profile mm. First estimate describes this revision. No slicing or safety inference.",
-        obj(
-            {
-                "host": HOST,
-                "file": TEXT,
-                "model": TEXT,
-                "layers": {"type": "array", "items": layer, "maxItems": 2000},
-                "estimates": {"type": "array", "items": estimate, "maxItems": 10},
-                "warning": TEXT,
-                "highlight": line,
-            },
-            ["host", "file"],
-        ),
-        True,
-        "preview",
-        revision=TEXT,
-        geometry_revision=TEXT,
-        estimates={"type": "array"},
-        layer_count={"type": "integer"},
+        "preview_model",
+        "Display an interactive STL for design review. No slicing or upload.",
+        obj({"host": HOST, "file": TEXT, "color": color}, ["file"]),
+        True, "preview", revision=TEXT, geometry_available=BOOL,
+    )
+    add(
+        "inspect_slice",
+        "Read local G-code estimates and toolpath evidence quietly. No card, printer access or upload.",
+        obj({"host": HOST, "file": TEXT}, ["file"]),
+        True, revision=TEXT, estimates={"type": "array"}, layer_count={"type": "integer"},
+        sampled=BOOL, partial_paths=BOOL, path_types={"type": "array", "items": TEXT},
+    )
+    add(
+        "confirm_preparation",
+        "Preview button only. Upload the previously inspected revision once without starting it.",
+        obj({"host": HOST, "operation_id": ID, "ticket": ID}, ["host", "operation_id", "ticket"]),
+        False,
     )
 
 
@@ -129,36 +126,45 @@ def geometry(path):
     return hashlib.sha256(raw).hexdigest(), base64.b64encode(packed).decode()
 
 
-def preview(runtime, args):
+def model_preview(args):
     path = Path(args["file"]).expanduser()
-    layers = args.get("layers", [])
-    if sum(len(line) for layer in layers for line in layer["paths"]) > 100000:
-        raise Intervention("preview_too_large")
-    result = {
-        "estimates": args.get("estimates", []),
-        "layer_count": len(layers),
-        "warning": args.get("warning"),
-        "highlight": args.get("highlight"),
-        "_meta": {"layers": layers},
+    revision, mesh = geometry(path)
+    return {
+        "kind": "geometry", "revision": revision, "geometry_available": True,
+        "view_uri": "ui://spoolup/preview#" + revision,
+        "_meta": {"mesh": mesh, "title": path.stem, "color": args.get("color")},
     }
-    if path.suffix.lower() == ".stl":
-        result["kind"] = "geometry"
-        result["revision"], result["_meta"]["mesh"] = geometry(path)
-    else:
-        result["kind"] = "slice"
-        with tempfile.TemporaryFile() as f:
-            prepare_upload(path, f)
-            h = hashlib.sha256()
-            while chunk := f.read(131072):
-                h.update(chunk)
-            result["revision"] = h.hexdigest()
-        if "model" in args:
-            result["geometry_revision"], result["_meta"]["mesh"] = geometry(args["model"])
-    result["geometry_available"] = "mesh" in result["_meta"]
-    try:
-        with runtime.session(args["host"]) as api:
-            result.update(profile(api))
-    except (Intervention, OSError):
-        result.update(warnings=[{"code": "bed_unavailable"}])
-    result["view_uri"] = "ui://spoolup/preview#" + result["revision"]
+
+
+def inspect_slice(args, *, display=False):
+    from .toolpaths import inspect
+
+    path = Path(args["file"]).expanduser()
+    with tempfile.TemporaryFile() as f:
+        prepare_upload(path, f)
+        h = hashlib.sha256()
+        while chunk := f.read(131072):
+            h.update(chunk)
+        f.seek(0)
+        layers, facts, total, partial = inspect(f)
+    estimates = args.get("estimates", [])
+    if facts:
+        estimates = [
+            {"label": "Slice", **facts, **(estimates[0] if estimates else {})},
+            *estimates[1:],
+        ]
+    result = {
+        "kind": "slice", "revision": h.hexdigest(), "layer_count": total,
+        "sampled": len(layers) < total, "partial_paths": partial, "estimates": estimates,
+        "path_types": sorted({kind for row in layers for kind in row["types"]}),
+    }
+    if not display:
+        return result
+    meta = {"layers": layers, "color": args.get("color"), "title": path.stem}
+    if "model" in args:
+        result["geometry_revision"], meta["mesh"] = geometry(args["model"])
+    result.update(
+        _meta=meta, geometry_available="mesh" in meta, warning=args.get("warning"),
+        highlight=args.get("highlight"), view_uri="ui://spoolup/preview#" + result["revision"],
+    )
     return result

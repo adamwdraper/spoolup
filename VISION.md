@@ -16,14 +16,14 @@ Your agent finds a model and prepares it with your slicer. You rotate the previe
 
 > Print this one and let me know when it’s done.
 
-Your agent uploads the file, starts the print and verifies that the printer is running the version you chose. Ask “How’s it going?” and you see progress, temperatures, time remaining and a camera view when available. Your agent follows the job and lets you know when the printer confirms completion or when something needs your attention.
+Your agent prepares the slice and uploads the file. You inspect the exact print in Preview and press **Start print**. A live Print card opens below the preview when SpoolUp observes the matching job. Ask “How’s it going?” and you see progress, temperatures, time remaining and a camera view when available. Your agent follows the job and lets you know when the printer confirms completion or when something needs your attention.
 
 ## Principles
 
 - **Make setup quick.** Aim for one install. Discover what already works and configure only what’s missing.
-- **Let the maker choose how much to delegate.** The maker and agent decide when to act, ask or review. SpoolUp carries out that decision within the permissions of the host and printer. Avoid asking twice for the same choice.
+- **Let the maker choose how much to delegate.** The agent can handle preparation through verified upload. The maker starts each physical print in Preview. SpoolUp carries out that decision within the permissions of the host and printer. Avoid asking twice for the same choice.
 - **Make the machine understandable.** Show the evidence behind an answer. Distinguish a request the printer accepted from work it actually performed. Say when the outcome is unknown.
-- **Design components around decisions.** Let people inspect a highlighted toolpath to understand a warning or zoom in on the first layer to check adhesion. Keep the same essential operations available in a text conversation.
+- **Design components around decisions.** Let people inspect a highlighted toolpath to understand a warning or zoom in on the first layer to check adhesion. Keep routine reads quiet. Preserve earlier previews for comparison in the conversation, without a separate project database.
 - **Keep access local and private.** Protect credentials and camera feeds. A maker should be able to use their printer without exposing it to the public internet.
 - **Work with the tools people own.** Start with OctoPrint. Grow across printers, slicers and agents by discovering what each supports. Leave slicing, job management and machine control with the software that already does them.
 
