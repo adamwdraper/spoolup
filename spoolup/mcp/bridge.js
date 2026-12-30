@@ -46,6 +46,27 @@ function destroy() {
   for (const cb of pending.values()) cb({ error: true });
   pending.clear();
 }
+let delivery = 0;
+async function deliver(result) {
+  const id = ++delivery;
+  const data = { ...result?.structuredContent, ...result?._meta };
+  if (view === "preview" && !data.error) {
+    try {
+      if (data.preview_gzip) {
+        const bytes = Uint8Array.from(atob(data.preview_gzip), (ch) => ch.charCodeAt(0));
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+        const geometry = await new Response(stream).json();
+        data.layers = geometry.layers;
+        data.mesh = geometry.mesh;
+      }
+      if (!data.layers?.length && (!data.mesh || data.operation_id || data.kind === "slice"))
+        throw Error("missing preview");
+    } catch {
+      data.error = { code: "Preview data unavailable. Check the upload status in chat before trying again." };
+    }
+  }
+  if (!closed && id === delivery) render(data);
+}
 window.addEventListener("pagehide", destroy);
 window.addEventListener("message", (e) => {
   const m = e.data;
@@ -58,7 +79,7 @@ window.addEventListener("message", (e) => {
     post({ id: m.id, result: {} });
     destroy();
   } else if (m.method === "ui/notifications/tool-result")
-    render({ ...m.params.structuredContent, ...m.params._meta });
+    deliver(m.params);
   else if (!m.method && pending.has(m.id)) {
     pending.get(m.id)(m);
     pending.delete(m.id);

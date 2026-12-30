@@ -1,5 +1,7 @@
 """Exercise the real Codex MCP client without a model turn or hardware access."""
 
+import base64
+import gzip
 import json
 import os
 import signal
@@ -71,6 +73,14 @@ def check(client, directory):
                  tool="prepare_print", arguments=dict(args, request_id="test-only", preview_only=True))
     assert review["structuredContent"]["phase"] == "preview_only"
     assert review["_meta"]["prepare_ticket"] and review["_meta"]["layers"]
+    model.write_text("solid test\n" + "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n" * 23000 + "endsolid")
+    large = rpc("mcpServer/tool/call", server="spoolup", threadId=thread["id"],
+                tool="prepare_print", arguments=dict(args, model=str(model),
+                                                     request_id="large-test-only", preview_only=True))
+    geometry = json.loads(gzip.decompress(base64.b64decode(large["_meta"]["preview_gzip"])))
+    assert geometry["layers"] == review["_meta"]["layers"]
+    assert len(geometry["mesh"]) > 1_000_000
+    assert large["_meta"]["prepare_ticket"] and large["_meta"]["start_request_id"]
     print("Codex verified quiet inspection and preview-only preparation without printer access.")
     print("Codex received the synthetic model in preview metadata.")
     print("Codex discovered show_print, read three Apps and returned the expected synthetic error.")

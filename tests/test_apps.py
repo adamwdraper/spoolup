@@ -207,8 +207,34 @@ class Apps(unittest.TestCase):
         self.assertEqual(self.f.inner_text("#index"), "2 / 2")
         self.assertEqual(self.page.evaluate("calls.length"), 0)
 
+    def test_large_review_and_missing_delivery(self):
+        from spoolup.mcp.server import tool_result
+
+        layers = [{"number": i, "paths": [[[1, 1, 0.2], [6, 8, 0.2]]]} for i in range(1, 71)]
+        response = tool_result(dict(
+            kind="slice", operation_id="cccccccc", phase="queued", revision="a" * 64,
+            path="sample.gcode", error=None,
+            _meta=dict(mesh="A" * 528000, layers=layers, start_request_id="review-fixture"),
+        ))
+        self.assertIn("preview_gzip", response["_meta"])
+        self.assertNotIn("review-fixture", str(response["content"]))
+        self.open("preview", {**response["structuredContent"], **response["_meta"]})
+        self.advance(50)
+        self.assertEqual(self.f.inner_text("#index"), "70 / 70")
+        self.assertTrue(self.f.locator("#design").is_visible())
+        self.assertTrue(self.f.locator("#start").is_disabled())
+        self.page.evaluate("phase='verified'")
+        self.advance(1000)
+        self.assertTrue(self.f.locator("#start").is_enabled())
+        for meta in ({}, {"preview_gzip": "invalid"}):
+            self.page.evaluate("meta=>push({method:'ui/notifications/tool-result',params:{_meta:meta}})", meta)
+            self.f.wait_for_selector("#status:has-text('Preview data unavailable')")
+            self.assertEqual(self.f.locator("#start, #scene").count(), 0)
+        self.assertFalse(self.times("start_print"))
+
     def test_theme_change_preserves_controls(self):
-        self.open("preview", {"revision": "fixture", "profile": {"volume": {"width": 200, "depth": 200}}})
+        self.open("preview", {"revision": "fixture", "profile": {"volume": {"width": 200, "depth": 200}},
+                              "layers": [{"number": 1, "paths": [[[1,1,0.2],[6,8,0.2]]]}]})
         self.page.emulate_media(color_scheme="dark")
         self.f.wait_for_selector("html.dark", state="attached")
         self.f.locator("#scene").press("ArrowRight")

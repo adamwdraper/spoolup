@@ -155,6 +155,7 @@ The observed start opens a distinct Print card below Preview in the same app fra
 | `events_unavailable`, `stale_job`, `invalid_transition` | Re-read the printer and job. Resolve connectivity or log in again if necessary. An earlier run ID cannot authorize another run. |
 | `access_expired`, `permission_denied` | Reopen from chat with a fresh read and local approval. Check OctoPrint permissions if denied. |
 | `no_printable_paths` | No usable linear extrusion found. Check the file in the slicer and export compatible text G-code. |
+| Preview data unavailable | The card could not load the preview. Check the original operation receipt before taking further action. A missing card does not mean the upload failed. Never repeat an uncertain upload. |
 | `review_required`, `review_mismatch`, `profile_changed` | Inspect the current preview, session and profile. Never reuse an old Start. |
 | `camera_unavailable`, `invalid_snapshot` | Check the configured OctoPrint snapshot provider. Other tools remain independent. |
 | Stale readings | Check the last successful observation, Pi clock and connectivity. Refresh a fresh view after bounded retries stop. |
