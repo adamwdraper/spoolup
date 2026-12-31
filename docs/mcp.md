@@ -134,6 +134,10 @@ Quiet inspection leaves approvals alone. A new model or print preview supersedes
 
 The observed start opens a distinct Print card below Preview in the same app frame. The host owns chat messages. A new `show_print` call can surface Print again. Use the graph’s pointer or arrow keys to inspect readings. Dashed traces show targets. History is limited to the latest 90 samples while the card stays mounted. Closing the card or switching chats does not stop the printer.
 
+While visible, Print checks the job every five seconds. Hiding the card pauses updates. Returning requests a fresh reading. If the host rebuilds Preview, the card uses the original operation’s observed job ID to restore Print while that record and session remain available. It never repeats Start. The card hides progress and estimates while waiting for fresh data and keeps controls disabled until it verifies the run. A missing percentage stays blank. A reported zero is shown as zero.
+
+After five consecutive read failures, Print retries after 10 seconds, then 20, then every 30 seconds. Choose **Retry now** to skip the wait. The button only reads state and is disabled while a request is pending. A successful read restores the five-second interval.
+
 ## Evidence and limitations
 
 - The Mac checks the managed SSH identity and opens a private forward. Protected tools reuse a locally approved admin session for that host in this process for up to eight hours. A single HTTP timeout leaves an active job’s connected event stream intact. If the private connection fails, a later request can reopen it for the same verified Pi using the existing in-memory session. This does not repeat a command, restore lost job tracking or extend the deadline. A server restart, logout or expired login requires fresh local approval. A view passes its opaque access reference on refresh and stops on expiry. Authentication remains local. Treat the MCP client as trusted with requested files and images. No public listener, raw camera URL, account secret or private path is needed by a view.
@@ -159,7 +163,7 @@ The observed start opens a distinct Print card below Preview in the same app fra
 | `review_required`, `review_mismatch`, `profile_changed` | Inspect the current preview, session and profile. Never reuse an old Start. |
 | `profile_unavailable` | Upload and Start each require a matching active profile in OctoPrint. Check the selected profile and permission to read printer profiles before requesting a fresh review. |
 | `camera_unavailable`, `invalid_snapshot` | Check the configured OctoPrint snapshot provider. Other tools remain independent. |
-| Stale readings | Check the last successful observation, Pi clock and connectivity. Refresh a fresh view after bounded retries stop. |
+| Stale readings | Check the last successful observation, Pi clock and connectivity. Leave Print visible while it retries. If the host closed the card, ask for a new `show_print` view. |
 
 ## Compatibility and test record
 

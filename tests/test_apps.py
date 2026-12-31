@@ -28,7 +28,17 @@ window.onmessage=e=>{
   const {name}=params
   calls.push([name,Date.now()])
   const r=job()
-  if(window.delay && name==="monitor_print")return
+  if(window.delay && name==="monitor_print"){window.pendingRead=id;return}
+  if(name==="monitor_print"){
+   if(window.sample)Object.assign(r,window.sample)
+   if(window.offline)r.error={code:"disconnected"}
+   if(window.lost){
+    r.job.job_id=null
+    r.job.completion_percent=44
+    r.events_connected=false
+    r.outcome="uncertain"
+   }
+  }
   if(window.expire)r.error={code:"access_expired"}
   let meta={}
   if(name==='get_camera'){
@@ -258,6 +268,102 @@ class Apps(unittest.TestCase):
         self.advance(15000)
         self.assertEqual(len(self.times("monitor_print")), 2)
 
+    def test_monitor_recovers_after_extended_outage(self):
+        self.open("monitor", {})
+        self.page.evaluate("window.offline=true")
+        for _ in range(5):
+            self.advance(5000)
+        self.assertTrue(self.f.locator("#pause").is_disabled())
+        self.assertEqual(self.f.inner_text("#eta"), "ETA —")
+        for delay in (10000, 20000, 30000):
+            self.advance(delay)
+        self.assertIn("retry", self.f.inner_text("#status"))
+        self.page.evaluate("window.offline=false;state='paused'")
+        self.advance(30000)
+        times = self.times("monitor_print")
+        self.assertEqual([b - a for a, b in zip(times, times[1:])],
+                         [5000] * 5 + [10000, 20000, 30000, 30000])
+        self.assertEqual(self.f.inner_text("#state"), "Paused")
+        self.assertTrue(self.f.locator("#pause").is_enabled())
+        self.page.evaluate("done=true")
+        self.advance(5000)
+        self.assertEqual(self.f.inner_text("#state"), "Completed")
+        self.advance(30000)
+        self.assertEqual(len(self.times("monitor_print")), 11)
+
+    def test_retry_now_skips_backoff_and_never_queues_a_second_read(self):
+        self.open("monitor", {})
+        self.page.evaluate("window.offline=true")
+        for _ in range(5):
+            self.advance(5000)
+        retry = self.f.locator("#retry")
+        self.assertTrue(retry.is_enabled())
+        self.assertTrue(self.f.locator("#bar").is_hidden())
+        self.assertEqual(self.f.inner_text("#pct"), "—")
+        self.page.evaluate("window.offline=false;window.delay=true")
+        retry.evaluate("b=>{b.click();b.click()}")
+        self.advance(0)
+        self.assertTrue(retry.is_disabled())
+        self.assertEqual(len(self.times("monitor_print")), 7)
+        self.page.evaluate("window.delay=false;push({id:window.pendingRead,result:{structuredContent:job()}})")
+        self.advance(0)
+        self.assertTrue(retry.is_hidden())
+        self.assertEqual(self.f.inner_text("#pct"), "30.0%")
+        self.advance(5000)
+        self.assertEqual(self.page.evaluate("calls.map(c=>c[0])"), ["monitor_print"] * 8)
+
+    def test_replayed_card_waits_for_an_actual_reading(self):
+        self.open("monitor", {})
+        self.page.evaluate("""window.offline=true
+            push({method:'ui/notifications/tool-result',params:{structuredContent:result}})""")
+        self.f.locator("#retry:enabled").wait_for()
+        self.assertTrue(self.f.locator("#bar").is_hidden())
+        self.assertEqual(self.f.inner_text("#pct"), "—")
+        self.assertFalse(self.f.inner_text("#timing"))
+        self.page.evaluate("window.offline=false;window.sample=job();window.sample.job.completion_percent=0")
+        self.f.locator("#retry").evaluate("button=>button.click()")
+        self.advance(0)
+        self.assertEqual(self.f.inner_text("#pct"), "0.0%")
+        self.assertTrue(self.f.locator("#bar").is_visible())
+        self.assertTrue(self.f.locator("#retry").is_hidden())
+
+    def test_return_to_chat_requires_fresh_progress(self):
+        self.open("monitor", {})
+        self.assertEqual(self.f.inner_text("#pct"), "30.0%")
+        self.f.evaluate("dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
+        self.advance(60000)
+        self.assertEqual(len(self.times("monitor_print")), 1)
+        self.page.evaluate("window.delay=true")
+        self.f.evaluate("dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
+        self.advance(0)
+        self.assertEqual(len(self.times("monitor_print")), 2)
+        self.assertTrue(self.f.locator("#bar").is_hidden())
+        self.assertEqual(self.f.inner_text("#pct"), "—")
+        self.assertFalse(self.f.inner_text("#timing"))
+        self.assertTrue(self.f.locator("#pause").is_disabled())
+        self.page.evaluate("""window.delay=false;window.sample=job()
+            window.sample.job.completion_percent=null
+            window.sample.job.remaining_seconds=null""")
+        self.advance(12500)
+        self.advance(0)
+        self.assertTrue(self.f.locator("#bar").is_hidden())
+        self.assertEqual(self.f.inner_text("#pct"), "—")
+        self.assertFalse(self.f.inner_text("#eta"))
+        self.page.evaluate("window.sample=job();window.sample.job.completion_percent=44")
+        self.advance(5000)
+        self.assertEqual(self.f.inner_text("#pct"), "44.0%")
+        self.assertTrue(self.f.locator("#bar").is_visible())
+
+    def test_lost_identity_keeps_reading_without_controls(self):
+        self.open("monitor", {})
+        self.page.evaluate("window.lost=true")
+        self.advance(5000)
+        self.assertIn("unconfirmed", self.f.inner_text("#status"))
+        self.assertEqual(self.f.inner_text("#pct"), "44.0%")
+        self.assertTrue(self.f.locator("#pause").is_disabled())
+        self.advance(5000)
+        self.assertEqual(len(self.times("monitor_print")), 3)
+
     def test_stale_and_expiry(self):
         self.open("monitor", {})
         self.page.evaluate("window.delay=true")
@@ -269,6 +375,7 @@ class Apps(unittest.TestCase):
         self.advance(7500)
         self.advance(1000)
         self.assertIn("sign in", self.f.inner_text("#status"))
+        self.assertTrue(self.f.locator("#retry").is_hidden())
         count = len(self.times("monitor_print"))
         self.advance(20000)
         self.assertEqual(len(self.times("monitor_print")), count)
@@ -281,30 +388,28 @@ class Apps(unittest.TestCase):
         self.f.locator("#plot").press("ArrowLeft")
         self.assertIn("Bed", self.f.inner_text("#reading"))
         self.assertIn("elapsed", self.f.inner_text("#timing"))
-        self.page.evaluate("window.delay=true")
         self.page.evaluate("""() => {
           const r=job()
           r.current_fault="MINTEMP BED"
           r.temperature_status="unavailable"
           r.temperatures_c={}
-          push({method:"ui/notifications/tool-result",params:{structuredContent:r}})
+          window.sample=r
         }""")
-        self.advance(0)
+        self.advance(5000)
         self.assertIn("MINTEMP BED", self.f.inner_text("#fault"))
 
     def test_monitor_heater_colors(self):
         self.open("monitor", {})
-        self.page.evaluate("window.delay=true")
 
         def swatches(keys):
             self.page.evaluate(
                 """keys=>{
                   const r=job()
                   r.temperatures_c=Object.fromEntries(keys.map(k=>[k,{actual:40,target:60}]))
-                  push({method:'ui/notifications/tool-result',params:{structuredContent:r}})
+                  window.sample=r
                 }""", keys,
             )
-            self.advance(0)
+            self.advance(5000)
             return self.f.locator("#temps p").evaluate_all(
                 "rows=>rows.map(row=>getComputedStyle(row,'::before').backgroundColor)"
             )
@@ -318,7 +423,6 @@ class Apps(unittest.TestCase):
 
     def test_monitor_startup_and_faults(self):
         self.open("monitor", {})
-        self.page.evaluate("window.delay=true")
         for state, status, temps, fault, title in [
             ("printing", "observed", {"bed": 42}, None, "Bed below target"),
             ("printing", "observed", {"tool1": 30}, None, "Nozzle 1 below target"),
@@ -339,11 +443,11 @@ class Apps(unittest.TestCase):
                   r.temperature_status=status
                   r.temperatures_c=Object.fromEntries(Object.entries(temps)
                     .map(([k,actual])=>[k,{actual,target:60}]))
-                  push({method:'ui/notifications/tool-result',params:{structuredContent:r}})
+                  window.sample=r
                 }""",
                 [state, status, temps, fault],
             )
-            self.advance(0)
+            self.advance(5000)
             self.assertEqual(self.f.inner_text("#state"), title)
             expected = "Bed temperature below minimum · MINTEMP BED" if fault == "MINTEMP BED" else ""
             self.assertEqual(self.f.inner_text("#fault"), expected)
@@ -467,6 +571,13 @@ class Apps(unittest.TestCase):
         f.get_by_text("Print started ·", exact=False).wait_for()
         p.evaluate("bridge.teardownResource({})")
         status = fixture.call("operation_status", operation_id=transfer["operation_id"])
+        self.assertEqual(status["tracked_job"], fixture.api.events.active["job_id"])
+        # Returning to the original chat can rebuild Preview from its first response.
+        p, f = show("preview", transfer)
+        f.locator("#live #pause:enabled").wait_for()
+        self.assertEqual(f.locator("#liveStamp").get_attribute("title"), "Run " + status["tracked_job"])
+        self.assertTrue(f.locator("#start").is_hidden())
+        p.evaluate("bridge.teardownResource({})")
         duplicate = fixture.call(
             "start_print",
             path=status["path"],

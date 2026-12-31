@@ -493,11 +493,14 @@ class Runtime:
             if claimed:
                 with self.changed:
                     if claimed in self.operations:
-                        self.operations[claimed] = dict(
+                        record = dict(
                             self.operations[claimed],
                             review_state="started" if result.get("observed") else "unconfirmed",
                             started_at=final["observed_at"] if result.get("observed") else None,
                         )
+                        if result.get("observed") and result.get("tracked_job"):
+                            record["tracked_job"] = result["tracked_job"]
+                        self.operations[claimed] = record
             if live:
                 final["setup_steps"] = snapshot.get("setup_steps", [])
             if bg:

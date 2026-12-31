@@ -67,7 +67,13 @@ async function deliver(result) {
   }
   if (!closed && id === delivery) render(data);
 }
-window.addEventListener("pagehide", destroy);
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) stop();
+  else destroy();
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted && !sources.length) visibilityChanged();
+});
 window.addEventListener("message", (e) => {
   const m = e.data;
   if (closed || e.source !== parent || m?.jsonrpc !== "2.0") return;
