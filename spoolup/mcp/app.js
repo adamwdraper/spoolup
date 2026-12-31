@@ -25,31 +25,28 @@ function stop() {
   for (const s of sources) clearInterval(s.timer);
   sources = [];
 }
-function poll(ms, fetchData, draw, stale, enabled = () => true) {
+function poll(ms, fetchData, draw, stale, { enabled = () => true, retryButton } = {}) {
   const gen = generation;
   const s = { last: Date.now(), miss: 0, busy: false, done: false, next: 0 };
   async function tick() {
     if (gen !== generation || s.done || document.hidden || expired || !enabled()) return;
-    if (Date.now() - s.last >= 2 * ms) stale("Stale");
-    if (s.busy || Date.now() < s.next || s.miss >= 5) return;
+    if (s.miss < 2 && Date.now() - s.last >= 2 * ms) stale("Stale");
+    if (s.busy || Date.now() < s.next) return;
     s.busy = true;
+    if (retryButton) retryButton.disabled = true;
     s.next = Date.now() + ms;
     try {
       const data = await fetchData();
       if (gen !== generation || document.hidden || !enabled() || expired) return;
-      s.last = Date.now();
-      s.miss = 0;
       if (draw(data)) {
         s.done = true;
         clearInterval(s.timer);
       }
+      s.last = Date.now();
+      s.miss = 0;
     } catch (e) {
       if (gen !== generation || !enabled()) return;
       s.miss++;
-      if (s.miss >= 5) {
-        clearInterval(s.timer);
-        s.done = true;
-      }
       if (["access_expired", "permission_denied", "host_key_changed"].includes(e.message)) {
         expired = true;
         stop();
@@ -58,30 +55,39 @@ function poll(ms, fetchData, draw, stale, enabled = () => true) {
         document.querySelectorAll("button").forEach((b) => (b.disabled = true));
         return;
       }
-      stale(
-        s.miss >= 5
-          ? "Refresh stopped · reopen view"
-          : s.miss >= 2
-            ? "Stale · " + e.message
-            : e.message,
-      );
+      if (s.miss >= 5 && retryButton) {
+        // Only retry read-only observations, with the original session and run.
+        const delay = Math.min(30000, (s.miss - 4) * 10000);
+        s.next = Date.now() + delay;
+        stale("Stale · " + e.message + " · retrying automatically");
+      } else if (s.miss >= 5) {
+        clearInterval(s.timer);
+        s.done = true;
+        stale("Refresh stopped · reopen view");
+      } else {
+        stale(s.miss >= 2 ? "Stale · " + e.message : e.message);
+      }
     } finally {
       s.busy = false;
+      if (retryButton && gen === generation) retryButton.disabled = false;
     }
   }
   s.timer = setInterval(tick, ms < 1000 ? ms : 500);
   sources.push(s);
-  tick();
-  return () => {
+  const refresh = () => {
+    if (s.busy) return;
     s.next = 0;
-    s.miss = 0;
     tick();
   };
+  if (retryButton) retryButton.onclick = refresh;
+  tick();
+  return refresh;
 }
-document.addEventListener("visibilitychange", () => {
+function visibilityChanged() {
   stop();
   if (!document.hidden && !closed && !expired) resume();
-});
+}
+document.addEventListener("visibilitychange", visibilityChanged);
 function render(data) {
   stop();
   el("live")?.remove();
@@ -150,9 +156,10 @@ function monitor(d) {
   panel.innerHTML = `
     <section>
       <div class="row"><h1 id="state"></h1><span class="metric" id="pct"></span></div>
-      <progress id="bar" aria-label="Print completion"></progress>
+      <progress id="bar" aria-label="Print completion" hidden></progress>
       <div class="row"><p id="file"></p><small id="eta"></small></div>
       <p id="timing"></p>
+      <button id="retry" type="button" hidden>Retry now</button>
       <p class="warn" id="fault" role="status"></p>
       <nav id="controls"><button class="primary" id="pause" disabled>Pause</button><button id="cancel" disabled class="danger">Cancel print</button></nav>
       <p id="action" role="status"></p>
@@ -369,6 +376,14 @@ function monitor(d) {
   function stale(msg) {
     statusMessage(msg);
     disable();
+    el("retry").hidden = expired;
+    el("bar").hidden = true;
+    el("bar").removeAttribute("value");
+    text("pct", "—");
+    text("state", "Waiting for printer data");
+    text("file", "");
+    text("fault", "");
+    text("tempdate", lastGood ? "Last reading " + time(lastGood) : "Unavailable");
     text("eta", "ETA —");
     text("timing", "");
   }
@@ -378,12 +393,11 @@ function monitor(d) {
     const j = x.job;
     last = x;
     if (!j) {
-      text("state", "Job unavailable");
-      text("fault", "");
-      el("controls").hidden = el("bar").hidden = true;
+      el("controls").hidden = true;
       stale("Observation unavailable");
       return;
     }
+    el("retry").hidden = true;
     if (!ref && j.job_id) ref = j.job_id;
     const same = ref && ref === j.job_id;
     statusMessage(
@@ -502,15 +516,19 @@ function monitor(d) {
       refreshCamera?.();
     }
   };
-  draw(d);
+  // A host can replay the original tool result hours later. Only a confirmed
+  // outcome survives that gap. Fetch current readings for everything else.
+  if (d.terminal) return draw(d);
+  el("plot").hidden = el("zoomPlot").hidden = el("controls").hidden = true;
   resume = () => {
     if (ended) return;
-    disable();
+    stale("Checking printer…");
     refresh = poll(
       5000,
       () => (ref ? call("monitor_print", { ...opts, job_id: ref }) : call("get_job", opts)),
       draw,
       stale,
+      { retryButton: el("retry") },
     );
     refreshCamera = poll(
       5000,
@@ -526,7 +544,7 @@ function monitor(d) {
         text("camdate", time(x.captured_at));
       },
       (m) => text("camstatus", "Snapshot · " + m),
-      () => camera && !ended,
+      { enabled: () => camera && !ended },
     );
   };
   if (!document.hidden) resume();

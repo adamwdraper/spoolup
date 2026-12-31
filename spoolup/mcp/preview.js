@@ -30,10 +30,26 @@ function review(d, updateProfile) {
     text("amount", "");
     return true;
   }
+  function follow(x) {
+    finish("Print started · " + time(x.started_at || x.observed_at || x.sample_time));
+    stop();
+    document.body.insertAdjacentHTML("beforeend", '<main id="live" class="card"></main>');
+    monitor(x);
+    return true;
+  }
   function draw(x) {
     if (submitted || !button.isConnected) return true;
     if (x.profile && !selected) updateProfile(x.profile);
-    if (x.review_state === "started") return finish("Print started · " + time(x.started_at));
+    if (x.review_state === "started") {
+      if (x.operation_id === d.operation_id && x.host === d.host && x.revision === d.revision &&
+          x.tracked_job && x.access_id) return follow(x);
+      return finish("Print started", "Run unavailable · check the printer in chat.");
+    }
+    if (x.review_state === "submitted") {
+      prepare.hidden = el("confirm").hidden = el("upload").hidden = true;
+      text("phase", "Waiting for start confirmation");
+      return false;
+    }
     if (x.review_state === "expired")
       return finish("Access expired", "Request a fresh review in chat.");
     if (x.review_state === "superseded") return finish("Superseded by a newer preview");
@@ -143,10 +159,7 @@ function review(d, updateProfile) {
       if (!button.isConnected || closed) return;
       if (!x.observed || !x.job?.job_id)
         return finish("Start unconfirmed", "Check the job in chat before taking any further action.");
-      finish("Print started · " + time(x.observed_at || x.sample_time));
-      stop();
-      document.body.insertAdjacentHTML("beforeend", '<main id="live" class="card"></main>');
-      monitor({ ...x, host, access_id });
+      follow({ ...x, host, access_id });
     } catch (e) {
       if (!button.isConnected) return;
       const messages = {
@@ -190,7 +203,7 @@ function review(d, updateProfile) {
       );
   };
   draw(d);
-  if (!document.hidden) resume();
+  if (!submitted && !document.hidden) resume();
 }
 
 function preview(d) {
